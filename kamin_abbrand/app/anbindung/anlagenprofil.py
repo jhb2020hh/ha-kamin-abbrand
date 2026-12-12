@@ -463,7 +463,7 @@ def fehlende_angaben(profil: Anlagenprofil, rollen: Mapping[str, str]) -> list[d
     klappe = rollen.get("ausgang_klappe")
     if klappe and klappe.startswith("input_number.") and not rollen.get("konkurrierende_automation"):
         # Nur ein Hinweis, kein offener Punkt: Der würde im Betrieb nach der Karenz zur Störung führen.
-        melden(GRUNDLAGE, "Konkurrierende Automation zuweisen, sonst kann eine Automation die Klappe überschreiben.")
+        melden(GRUNDLAGE, "Stellt noch eine eigene Automation die Klappe? Dann unter Ein-/Ausgänge als „Konkurrierende Automation“ zuweisen.")
     if not profil.erzeuger:
         melden(KOSTEN, "Kein Wärmeerzeuger eingetragen. Der Brennstoffvergleich braucht mindestens einen.")
     for erzeuger in profil.erzeuger:

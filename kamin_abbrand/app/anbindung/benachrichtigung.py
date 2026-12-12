@@ -37,7 +37,7 @@ ARTEN: tuple[Art, ...] = (
     Art("stoerung", "Störung", "Regelung abgeschaltet (Klappe in Störstellung), Fühler stumm, Feuer nicht angegangen.",
         False, "🔥 Kamin – Störung"),
     Art("reinigung", "Wärmetauscher reinigen", "Die eingestellten Brennstunden sind erreicht.", False, "🔥 Kamin – Reinigung"),
-    Art("betrieb", "Betrieb", "Moduswechsel, Klappe folgt nicht.", False, "🔥 Kamin – Betrieb"),
+    Art("betrieb", "Betrieb", "Regelung ein- oder ausgeschaltet, Klappe folgt nicht.", False, "🔥 Kamin – Betrieb"),
     Art("wasser_hinweis", "Wasser: Hinweis", "Zum Beispiel Puffer voll, besser nicht nachlegen.", False, "🔥 Kamin – Wasser"),
     Art("wasser_warnung", "Wasser: Warnung", "Vorlauf hoch oder Rücklauf zu kalt.", False, "🔥 Kamin – Wasser"),
     Art("wasser_alarm", "Wasser: Alarm", "Wasser zu heiß oder Pumpe steht bei Feuer.", True, "🔥 Kamin – Wasser-Alarm"),

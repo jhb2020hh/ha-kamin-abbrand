@@ -18,6 +18,7 @@ from anbindung.einstellungen import EinstellungsFehler, Speicher
 from anbindung.ha_client import HaClient
 from anbindung.main import App, entitaeten_aus, naechstes_raster
 from anbindung.schatten import Verlauf
+from anbindung.verlauf_format import entfalten, lesen
 from fake_ha import TOKEN, FakeHa, warte_auf
 from kern.typen import BEDIENUNG, NEU, PARITAET, SENSOR_WEG, TICK, TUER, Zustand
 from stub_kern import StubFabrik
@@ -73,6 +74,12 @@ def test_uebernimmt_zustand_fuer_beide_instanzen_und_getrennt():
                 assert p.parameter is app.eingaenge.parameter
 
     with_tmp(ablauf)
+
+
+def verlauf_zeilen(ordner):
+    """Nach dem Beenden der App: alle Läufe in der Form bis 0.5.7."""
+    return [entfalten(lesen(z)) for p in sorted(ordner.glob("verlauf-*.jsonl"))
+            for z in p.read_text(encoding="utf-8").splitlines()]
 
 
 def with_tmp(ablauf):
@@ -211,8 +218,7 @@ def test_ausnahme_im_kern_beendet_nichts(ausnahme):
                 await ha.aendern(E.tuer, "off")
                 await warte_auf(lambda: ha.geschrieben(STATUS)[-1] == "ok")
                 assert len(versuche) == 2
-            datei = next(tmp_path.glob("verlauf-*.jsonl"))
-            zeilen = [json.loads(z) for z in datei.read_text(encoding="utf-8").splitlines()]
+            zeilen = verlauf_zeilen(tmp_path)
             assert repr(ausnahme) == zeilen[0]["fehler"]
             assert zeilen[1]["ergebnis"] is not None
 
@@ -355,8 +361,7 @@ def test_mit_echtem_kern_laufen_beide_regelstaende():
                 assert ha.geschrieben("sensor.kamin_app_p_phase") == ["Tür offen"]
                 await warte_auf(lambda: ha.geschrieben("sensor.kamin_app_n_phase"))
                 assert ha.geschrieben("sensor.kamin_app_n_phase")[-1] == "Tür offen"
-            zeilen = next(tmp_path.glob("verlauf-*.jsonl")).read_text(encoding="utf-8").splitlines()
-            zeile = next(z for z in map(json.loads, zeilen) if z["eingaben"]["ausloeser"] == TUER)
+            zeile = next(z for z in verlauf_zeilen(tmp_path) if z["eingaben"]["ausloeser"] == TUER)
             assert zeile["eingaben"]["ausloeser"] == TUER
             assert zeile["ergebnis"]["uebergang"] == ["Abbrand", "Tür offen"]
             assert zeile["live"]["phase"] == "Abbrand"
@@ -453,14 +458,115 @@ def test_betrieb_stellt_klappe_heartbeat_und_aktionen_an_ihre_rollen(tmp_path):
     asyncio.run(ablauf())
 
 
-def test_paritaet_schaltet_auch_im_betrieb_nichts(tmp_path):
+def test_paritaet_ruht_im_betrieb_und_sein_takt_laeuft_weiter(tmp_path, monkeypatch):
+    """Der Nachbau der Automation rechnet nicht mit. Abgleich, Betriebsstunden und Buchführung hängen an seinem Takt."""
     async def ablauf():
         async with FakeHa() as ha:
             anlage_setzen(ha)
-            fabrik = StubFabrik()
-            async with betriebs_app(ha, tmp_path, fabrik, takt_neu_s=3600.0, takt_paritaet_s=0.02):
-                await warte_auf(lambda: len(fabrik.instanz(PARITAET).laeufe) >= 3)
-                assert fabrik.instanz(NEU).laeufe == [] and ha.schaltbefehle() == []
+            gesicherter_zustand(tmp_path, 10)       # Abbrand, also Betriebsstunden
+            fabrik, s, gezaehlt = StubFabrik(), betrieb_speicher(tmp_path), {"buchen": 0, "abgleich": 0}
+            buchen, abgleichen = App._buchen, App._abgleichen
+
+            async def abgleich(app):
+                gezaehlt["abgleich"] += 1
+                await abgleichen(app)
+            monkeypatch.setattr(App, "_buchen", lambda app, jetzt: (gezaehlt.update(buchen=gezaehlt["buchen"] + 1), buchen(app, jetzt)))
+            monkeypatch.setattr(App, "_abgleichen", abgleich)
+            async with betriebs_app(ha, tmp_path, fabrik, speicher=s, takt_paritaet_s=0.03) as app:
+                await warte_auf(lambda: gezaehlt["buchen"] >= 5 and gezaehlt["abgleich"] >= 5 and NEU in app.letzte)
+                assert fabrik.instanz(PARITAET).laeufe == [] and PARITAET not in app.letzte
+                assert s.daten["betrieb_s"] >= 4 * 0.03
+                assert app.fuehrender_regelstand == NEU and not app._fehler
+                # Der letzte Wert der Schattensensoren bleibt nicht stehen, als rechnete er noch.
+                assert ha.geschrieben("sensor.kamin_app_p_phase") == ["unavailable"]
+                assert ansicht.status(app)["app"]["paritaet"] is None
+        assert {z["regelstand"] for z in verlauf_zeilen(tmp_path)} == {NEU}
+
+    asyncio.run(ablauf())
+
+
+def test_betriebsstunden_im_betrieb_wie_im_lauschen(tmp_path):
+    """Je Takt einmal 30 s, egal wer führt. Im Standby nichts."""
+    async def ablauf():
+        async with FakeHa() as ha:
+            anlage_setzen(ha)
+            gesicherter_zustand(tmp_path, 10)
+            s = betrieb_speicher(tmp_path)
+            async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s, takt_neu_s=3600.0) as app:
+                await app._ausfuehren(TICK, (NEU,))
+                s.daten["betrieb_s"] = 0.0
+                for _ in range(3):
+                    await app._ausfuehren(TICK, (PARITAET,))
+                assert s.daten["betrieb_s"] == 3 * 3600.0
+                app.steuerungen[NEU].zustand.phase = "Standby"
+                await app._ausfuehren(TICK, (PARITAET,))
+                assert s.daten["betrieb_s"] == 3 * 3600.0
+
+    asyncio.run(ablauf())
+
+
+def test_paritaet_beginnt_nach_dem_betrieb_beim_wirklichen_zustand(tmp_path):
+    """Betrieb → Lauschen → Betrieb → Lauschen. Mit seinem Zustand von vor dem Betrieb meldete der Nachbau
+    einen Anheizfehler oder buchte eine Auflage, die es nie gab."""
+    async def ablauf():
+        async with FakeHa() as ha:
+            anlage_setzen(ha)
+            gesicherter_zustand(tmp_path, 10)
+            fabrik, s = StubFabrik(), betrieb_speicher(tmp_path)
+            async with betriebs_app(ha, tmp_path, fabrik, speicher=s, takt_paritaet_s=0.03) as app:
+                def gebaut():
+                    return [x for x in fabrik.gebaut if x.regelstand == PARITAET]
+                for runde in (1, 2):
+                    await warte_auf(lambda: app._paritaet_ruht and NEU in app.letzte)
+                    neu = app.steuerungen[NEU].zustand
+                    neu.phase, neu.phase_seit, neu.t_maximum = "Ausbrand", 1234.0 * runde, 300.0 + runde
+                    assert len(gebaut()) == runde
+                    await app.lauschen_anfordern()
+                    await warte_auf(lambda: PARITAET in app.letzte)
+                    assert len(gebaut()) == runde + 1
+                    z = gebaut()[-1].zustand
+                    assert (z.phase, z.phase_seit, z.t_maximum) == ("Ausbrand", 1234.0 * runde, 300.0 + runde)
+                    assert z is not neu and gebaut()[-1].parameter is app.eingaenge.parameter
+                    ruhig = len(gebaut()[-1].laeufe)
+                    assert await app.betrieb_anfordern(BESTAETIGT, VERSION) == []
+                    await warte_auf(lambda: app._paritaet_ruht)
+                    stand = len(gebaut()[-1].laeufe)
+                    await asyncio.sleep(0.1)
+                    assert stand >= ruhig and len(gebaut()[-1].laeufe) == stand
+
+    asyncio.run(ablauf())
+
+
+def test_paritaet_ruht_auch_in_der_stoerung(tmp_path):
+    async def ablauf():
+        async with FakeHa() as ha:
+            anlage_setzen(ha)
+            fabrik, s = StubFabrik(), betrieb_speicher(tmp_path)
+            async with betriebs_app(ha, tmp_path, fabrik, speicher=s, takt_paritaet_s=0.03) as app:
+                await warte_auf(lambda: klappenbefehle(ha))
+                await app._stoerung_ausloesen("Probe")
+                assert app.stoerung is not None and app.app_fuehrt
+                await asyncio.sleep(0.1)
+                assert fabrik.instanz(PARITAET).laeufe == []
+                assert ha.geschrieben("sensor.kamin_app_p_phase") == ["unavailable"]
+
+    asyncio.run(ablauf())
+
+
+def test_ueberbrueckter_messwert_steht_mit_dem_rohen_im_verlauf(tmp_path):
+    """Der Regler rechnet kurz mit dem letzten Wert weiter. Die Grafik zeigt wie bisher, was der Fühler meldet."""
+    async def ablauf():
+        async with FakeHa() as ha:
+            anlage_setzen(ha)
+            gesicherter_zustand(tmp_path, 10)
+            async with betriebs_app(ha, tmp_path, StubFabrik()) as app:
+                await warte_auf(lambda: app.letzte_eingaben is not None and app.letzte_eingaben.t is not None)
+                await ha.aendern(E.abgas, "unavailable")
+                await warte_auf(lambda: app.messwertschutz.ueberbrueckt)
+                await asyncio.sleep(0.1)
+                assert ansicht.verlauf_lesen(tmp_path, 1)["t"][-1] is None
+        letzte = verlauf_zeilen(tmp_path)[-1]
+        assert letzte["eingaben"]["t"] is not None and letzte["anzeige"]["t_roh"] is None
 
     asyncio.run(ablauf())
 
@@ -1089,11 +1195,11 @@ def test_verlauf_zeigt_im_betrieb_die_gesendete_klappe(tmp_path):
             anlage_setzen(ha, abgas="70")
             fabrik = main_modul.steuerung_aus_kern
             async with betriebs_app(ha, tmp_path, fabrik, takt_paritaet_s=0.03, karenz_s=3600.0) as app:
-                await warte_auf(lambda: len(klappenbefehle(ha)) >= 1 and PARITAET in app.letzte)
+                await warte_auf(lambda: len(klappenbefehle(ha)) >= 1 and NEU in app.letzte)
                 await asyncio.sleep(0.1)
-            zeilen = [json.loads(z) for z in next(tmp_path.glob("verlauf-*.jsonl")).read_text(encoding="utf-8").splitlines()]
-            paritaet = [z for z in zeilen if z["regelstand"] == "paritaet" and z.get("live")]
-            assert paritaet and paritaet[-1]["live"]["klappe_soll"] == 100
+                assert ansicht.verlauf_lesen(tmp_path, 1)["klappe"][-1] == 100      # auch ohne Schreibvorgang
+            zeilen = [z for z in verlauf_zeilen(tmp_path) if z.get("live")]
+            assert zeilen and zeilen[-1]["live"]["klappe_soll"] == 100
 
     asyncio.run(ablauf())
 

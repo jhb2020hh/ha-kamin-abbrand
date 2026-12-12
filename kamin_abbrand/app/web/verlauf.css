@@ -1,0 +1,70 @@
+/* Verlaufsgrafik, auch beim Einmessen.
+   Reihenfarben sind auf Farbfehlsichtigkeit und mindestens 3:1 gegen die Karte geprüft (siehe openspec/changes/verlauf-mobil). */
+:root {
+  --reihe-abgas: #c4471b; --reihe-twt: #0b8f74; --reihe-klappe: #2366a8; --reihe-pumpe: #a87800; --reihe-leistung: #a8327e; --reihe-zug: #4c8a1f;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --reihe-abgas: #e8733f; --reihe-twt: #1fa583; --reihe-klappe: #4a8fe0; --reihe-pumpe: #bd8d10; --reihe-leistung: #d0629f; --reihe-zug: #6ba53a;
+} }
+:root[data-theme="dark"] {
+  --reihe-abgas: #e8733f; --reihe-twt: #1fa583; --reihe-klappe: #4a8fe0; --reihe-pumpe: #bd8d10; --reihe-leistung: #d0629f; --reihe-zug: #6ba53a;
+}
+
+/* Nichts in Grafik, Ablesung und Schaltern lässt sich markieren, auch nicht durch langes Drücken in der Nähe. */
+.verlauf-karte, .verlauf-kopf, .grafik, .legende, .zeitwahl { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent }
+.grafik { position: relative; min-width: 0 }
+.grafik-buehne { touch-action: pan-y; cursor: crosshair; border-radius: 6px; overflow: hidden }
+.grafik-buehne:focus { outline: none }
+.grafik-buehne:focus-visible { outline: 2px solid var(--akzent); outline-offset: 2px }
+.grafik svg { display: block }
+.grafik text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; pointer-events: none }
+.grafik .feld-titel { font-size: 12px; fill: var(--fg); font-weight: 600 }
+.grafik .phase-text { font-weight: 600 } .grafik .phase-text[fill="#fff"] { fill: #fff } .grafik .phase-text[fill="#000"] { fill: #000 }
+.grafik .gitter { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges } .grafik .gitter.null { stroke: var(--line) }
+.grafik .wertlinie { fill: none; stroke-linejoin: round; stroke-linecap: round }
+.grafik .wertflaeche { opacity: .1 }
+.grafik .wertpunkt { stroke: var(--panel); stroke-width: 2; pointer-events: none }
+.grafik .faden { stroke: var(--fg); stroke-width: 1; shape-rendering: crispEdges }
+.grafik .fahne rect { fill: var(--fg) } .grafik .fahne text { fill: var(--bg); font-weight: 600 }
+.grafik .ereignis { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 3; opacity: .8 }
+.grafik .marke-text { font-size: 10px; paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round }
+.grafik .punkt-griff { cursor: ew-resize }
+.grafik .punkt-text { font-weight: 600; fill: var(--fg); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; pointer-events: auto }
+.grafik-hinweis { display: none; text-align: center; align-items: center; justify-content: center; min-height: 160px; padding: 0 16px }
+.grafik.ohne-daten .ablese, .grafik.ohne-daten .grafik-buehne { display: none } .grafik.ohne-daten .grafik-hinweis { display: flex }
+
+/* Ablesung: feste Plätze, damit beim Wischen nichts springt */
+.ablese { padding: 4px 0 10px; background: var(--panel); font-variant-numeric: tabular-nums }
+@media (min-height: 560px) { .ablese { position: sticky; top: var(--ablese-oben, 0); z-index: 2 } }
+.ablese-kopf { display: flex; align-items: baseline; gap: 8px; height: 32px; white-space: nowrap }
+.ablese-uhr { font-size: 1.35rem; line-height: 32px }
+.ablese-bezug { color: var(--muted); font-size: .84rem; overflow: hidden; text-overflow: ellipsis }
+.ablese-phase { margin-left: auto; font-weight: 600 }
+.ablese-phase i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 7px }
+.ablese-felder { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 10px 8px; margin-top: 6px }
+.ablese-feld { min-width: 0; white-space: nowrap }
+.ablese-name { font-size: .76rem; letter-spacing: -.01em; line-height: 1.3; color: var(--muted); overflow: hidden; text-overflow: ellipsis }
+.ablese-name i, .legende i { display: inline-block; width: 10px; height: 0; border-top: 3px solid var(--c); margin-right: 4px; vertical-align: 3px }
+.ablese-name i.gestrichelt, .legende i.gestrichelt { border-top-style: dashed; border-top-width: 2px }
+.ablese-wert { font-size: 1.3rem; line-height: 1.25; font-weight: 600 } .ablese-wert small { font-size: .8rem; font-weight: 400; color: var(--muted); margin-left: 3px }
+.ablese-unter { font-size: .78rem; line-height: 1.3; min-height: 1.3em; color: var(--muted) }
+
+.legende { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .84rem; color: var(--muted); margin-top: 12px }
+.legende button { font: inherit; color: var(--fg); background: var(--grid); border: 1px solid transparent; border-radius: 999px; min-height: 36px; padding: 6px 13px; cursor: pointer; touch-action: manipulation }
+.legende i { width: 14px; margin-right: 7px }
+.legende button[aria-pressed="false"] { background: none; border-color: var(--line); color: var(--muted); text-decoration: line-through } .legende button[aria-pressed="false"] i { border-top-color: var(--muted); opacity: .6 }
+.zeitwahl { display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--grid) }
+.zeitwahl button { font: inherit; color: var(--fg); background: none; border: 0; border-radius: 7px; min-height: 34px; min-width: 62px; padding: 4px 12px; cursor: pointer; touch-action: manipulation }
+.zeitwahl button[aria-pressed="true"] { background: var(--panel); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .25) }
+.verlauf-kopf { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px } .verlauf-kopf h1 { margin: 0 }
+.verlauf-laden { min-height: 420px; display: flex; align-items: center; justify-content: center }
+.verlauf-karte.laedt .grafik { opacity: .5 }
+@media (prefers-reduced-motion: no-preference) { .verlauf-karte .grafik { transition: opacity .15s } }
+@media (max-width: 720px) {
+  .verlauf-karte { padding: 12px 10px }
+  .zeitwahl { display: flex; width: 100% } .zeitwahl button { flex: 1; min-width: 0; min-height: 44px }
+  .legende { gap: 6px } .legende button { min-height: 44px; padding: 6px 12px }
+  .ablese-felder { column-gap: 6px } .ablese-felder.vier { grid-template-columns: 1fr 1fr }
+}
+.legende .schluessel { white-space: nowrap } .legende .schluessel i.tuer { width: 14px; border-top: 5px solid var(--tuer); vertical-align: 2px }
+@media (max-width: 374px) { .verlauf-karte { padding: 12px 8px } .ablese-name { font-size: .73rem; letter-spacing: -.02em } }

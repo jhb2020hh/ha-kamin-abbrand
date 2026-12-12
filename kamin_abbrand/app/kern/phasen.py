@@ -372,10 +372,10 @@ def _stoerung_pruefen_neu(lauf: Lauf) -> None:
         lauf.push(TITEL, f"{'Abgaswerte' if fuehler_eigen(lauf.p) else 'LUC-Messwerte'} wieder da ({runde(w.t)} °C).")
 
 
+# Was mit der Klappe geschieht, sagt die Anbindung: Bei ausgeschalteter Regelung bewegt sich hier nichts.
 def _stoerung_fuehler_neu(lauf: Lauf) -> None:
     phase_setzen(lauf, STOERUNG)
-    lauf.push(TITEL_STOERUNG, f"Kein Messwert vom {_quelle(lauf)} seit {runde(lauf.p.fuehler_ausfall)} s. "
-                              "Zuluftklappe wird geöffnet.")
+    lauf.push(TITEL_STOERUNG, f"Kein Messwert vom {_quelle(lauf)} seit {runde(lauf.p.fuehler_ausfall)} s.")
 
 
 def _eingefroren_neu(lauf: Lauf) -> None:
@@ -384,7 +384,7 @@ def _eingefroren_neu(lauf: Lauf) -> None:
         phase_setzen(lauf, STOERUNG)
         lauf.push(TITEL_STOERUNG,
                   f"Der Abgasfühler meldet einen Defekt (letzter Wert {runde(w.t)} °C), etwa ein offenes "
-                  f"Thermoelement. Zuluftklappe wird geöffnet, der Fühler wird neu gestartet.")
+                  f"Thermoelement.")
         lauf.aktionen.append(AKTION_SNIFFER_RESTART)
         return
     if not fuehler_eigen(lauf.p):
@@ -394,8 +394,7 @@ def _eingefroren_neu(lauf: Lauf) -> None:
     phase_setzen(lauf, STOERUNG)
     lauf.push(TITEL_STOERUNG,
               f"Abgasfühler seit {runde(w.t_alter)} s ohne Meldung ({runde(w.t)} °C), "
-              f"T.WT {runde(w.twt, 1)} °C ({runde(w.twt_anstieg, 1)} K in 10 min). "
-              "Zuluftklappe wird geöffnet, der Fühler wird neu gestartet.")
+              f"T.WT {runde(w.twt, 1)} °C ({runde(w.twt_anstieg, 1)} K in 10 min).")
     lauf.aktionen.append(AKTION_SNIFFER_RESTART)
 
 

@@ -413,6 +413,18 @@ def test_autotune_verlauf_sagt_wenn_daten_fehlen_und_aktiv_ist_gesperrt():
     mit_web(p)
 
 
+def test_verlauf_zug_fehlt_ohne_rolle_und_service_zaehlt_alle_dateien():
+    async def p(ober, _, app, ha, tmp):
+        d = await (await ober.get("/api/verlauf?stunden=1")).json()
+        assert "zug" not in d and len(d["zeit"]) == len(d["phase"]) > 0
+        app.speicher.rollen["druck"] = "sensor.druck"
+        assert "zug" in await (await ober.get("/api/verlauf?stunden=1")).json()
+        for name in ("verlauf-2026-01-01.jsonl", "verlauf-2026-01-02.jsonl.gz", "verlauf-2026-01-03.kompakt.jsonl"):
+            (tmp / name).write_bytes(b"x" * 1_000_000)
+        assert (await (await ober.get("/api/service")).json())["verlauf_mb"] == pytest.approx(3.0, abs=0.1)
+    mit_web(p)
+
+
 def _schwingender_verlauf(tmp, betrieb):
     """Zwei Abbrände von gestern, die wie am 15.11. nach dem Start mit 3 min Periode nachschwingen."""
     import datetime
@@ -476,7 +488,7 @@ def test_integration_im_lauschen():
         vorher = len(ha.rest_anfragen)
         for name in ("handbetrieb", "wartung", "klappe_manuell", "t_ziel", "fuehler_neustart"):
             r = await integ.post("/integration/befehl", json={"name": name, "wert": 1}, headers=k)
-            assert r.status == 409 and "Lauschen" in (await r.json())["fehler"]
+            assert r.status == 409 and "Regelung ist aus" in (await r.json())["fehler"]
         assert all("kamin_app" in pf for _, pf, _ in ha.rest_anfragen[vorher:])
         assert (await integ.post("/integration/befehl", json={"name": "kp", "wert": 0.7}, headers=k)).status == 200
         assert app.speicher.parameter_neu["regler_verstaerkung"] == 0.7
@@ -730,7 +742,7 @@ def test_klappe_als_helfer_ohne_automation_ist_nur_ein_hinweis():
     async def p(ober, _, app, ha, tmp):
         await bereit_machen(ober, app, ha, ausgang_klappe="input_number.kamin_abbrand_klappe_soll", konkurrierende_automation=None)
         hinweise = (await (await ober.get("/api/rollen")).json())["hinweise"]
-        assert any(x["text"].startswith("Konkurrierende Automation zuweisen") for x in hinweise)
+        assert any(x["text"].startswith("Stellt noch eine eigene Automation") for x in hinweise)
         status = await (await ober.get("/api/status")).json()
         assert [x["schluessel"] for x in status["betrieb"]["offene_punkte"]] == ["bestaetigung"]
         assert any("Konkurrierende" in x["text"] for x in status["einrichtung"])
@@ -798,7 +810,7 @@ def test_umschalten_sendet_push_betrieb():
         await ober.post("/api/betrieb", json={"modus": "lauschen"})
         await app.benachrichtiger.abwarten()
         texte = [k["message"] for _, k in ha.gesendet()]
-        assert any("steuert jetzt" in t for t in texte) and any(t.startswith("Lauschen") for t in texte)
+        assert any(t.startswith("Regelung eingeschaltet") for t in texte) and any(t.startswith("Regelung ausgeschaltet") for t in texte)
         assert all("data" not in k for _, k in ha.gesendet())
     mit_web(p)
 
@@ -824,7 +836,7 @@ def test_zuweisung_und_profil_im_betrieb_gesperrt():
         await einschalten(ober)
         for pfad, inhalt in (("/api/rollen", {"rollen": {"abgas": "sensor.a"}}), ("/api/profil", {"ofen": "luftgefuehrt", "klappe_invertiert": True})):
             r = await ober.post(pfad, json=inhalt)
-            assert r.status == 409 and "Lauschen" in (await r.json())["fehler"]
+            assert r.status == 409 and "Ausschalten unter Service" in (await r.json())["fehler"]
         assert app.speicher.rollen["ausgang_klappe"] == KLAPPE and app.speicher.anlagenprofil.klappe_invertiert is False
     mit_web(p)
 
@@ -864,7 +876,7 @@ def test_fuehler_neustart_im_betrieb():
         ha.setzen("button.n", "x")
         await bereit_machen(ober, app, ha, ausgang_neustart="button.n")
         r = await integ.post("/integration/befehl", json={"name": "fuehler_neustart"}, headers=k)
-        assert r.status == 409 and "Lauschen" in (await r.json())["fehler"] and ha.schaltbefehle() == []
+        assert r.status == 409 and "Regelung ist aus" in (await r.json())["fehler"] and ha.schaltbefehle() == []
         await einschalten(ober)
         assert (await integ.post("/integration/befehl", json={"name": "fuehler_neustart"}, headers=k)).status == 200
         assert ("button.press", {"entity_id": "button.n"}) in ha.schaltbefehle()
@@ -901,7 +913,8 @@ def test_seite_laedt_js_und_css_mit_version_und_ohne_cache():
         seite = await r.text()
         assert r.headers["Cache-Control"] == "no-cache"
         assert f'statik/app.js?v={VERSION}"' in seite and f'statik/app.css?v={VERSION}"' in seite
-        for datei in ("app.js", "app.css"):
+        for datei in ("app.js", "verlauf.js", "einmessen.js", "app.css", "verlauf.css"):
+            assert f'statik/{datei}?v={VERSION}"' in seite
             r = await ober.get(f"/statik/{datei}?v={VERSION}")
             assert r.status == 200 and r.headers["Cache-Control"] == "no-cache"
     mit_web(p)
@@ -960,7 +973,7 @@ def test_api_hand_im_betrieb_und_im_lauschen():
     async def p(ober, integ, app, ha, tmp):
         await bereit_machen(ober, app, ha)
         r = await ober.post("/api/hand", json={"an": True, "dauer_min": 15})
-        assert r.status == 409 and "nur im Betrieb" in (await r.json())["fehler"]
+        assert r.status == 409 and "Regelung der App eingeschaltet" in (await r.json())["fehler"]
         r = await ober.post("/api/hand", json={"an": False, "klappe": 35})      # Wert setzen geht auch im Lauschen
         assert r.status == 200 and app.speicher.parameter_neu["klappe_manuell"] == 35
         status = await (await ober.get("/api/status")).json()
@@ -984,7 +997,7 @@ def test_quittieren_nur_im_betrieb_und_anheizfehler_geht_in_standby():
         k = {"Authorization": f"Bearer {app.speicher.token}"}
         await bereit_machen(ober, app, ha)
         r = await ober.post("/api/quittieren", json={})
-        assert r.status == 409 and "Lauschen" in (await r.json())["fehler"]
+        assert r.status == 409 and "Regelung ist aus" in (await r.json())["fehler"]
         assert (await integ.post("/integration/befehl", json={"name": "quittieren"}, headers=k)).status == 409
         assert (await einschalten(ober)).status == 200
         await ha.aendern("sensor.a", "25")
@@ -1030,7 +1043,9 @@ def test_app_js_ohne_doppelte_funktionsnamen():
     """0.5.0: Ein zweites `function auswahlFeld` überdeckte das erste, Ein-/Ausgänge brach ab."""
     import collections
     import re
-    quelltext = (Path(__file__).parents[2] / "kamin_abbrand/app/web/app.js").read_text(encoding="utf-8")
+    # Die Skripte teilen sich einen Namensraum, deshalb zählen sie zusammen.
+    quelltext = "\n".join(p.read_text(encoding="utf-8")
+                          for p in sorted((Path(__file__).parents[2] / "kamin_abbrand/app/web").glob("*.js")))
     namen = re.findall(r"^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(", quelltext, re.M)
     doppelt = [n for n, k in collections.Counter(namen).items() if k > 1]
     assert namen and not doppelt

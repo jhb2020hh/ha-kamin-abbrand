@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from anbindung.anlagenprofil import PUMPE_ROLLEN, pumpe_laeuft, rolle_passt, zaehler_entitaeten, zaehler_nach_kwh
-from anbindung.ansicht import NACHLEGEN_TEXT, NACHLEGEN_TEXT_BRIKETTS, QUITTIEREN_LAUSCHEN_TEXT, QUITTIEREN_STOERUNG_TEXT, nachlegen_moeglich
+from anbindung.ansicht import HAND_AUS_TEXT, NACHLEGEN_TEXT, NACHLEGEN_TEXT_BRIKETTS, QUITTIEREN_AUS_TEXT, QUITTIEREN_STOERUNG_TEXT, nachlegen_moeglich
 from anbindung.ansicht import amortisation_zeigen as ansicht_amortisation
 from anbindung.ausgaenge import Ausgaenge, NEUSTART, zugewiesene_ausgaenge
 from anbindung.benachrichtigung import Benachrichtiger
@@ -31,7 +31,7 @@ from anbindung import fuehlerschutz
 from anbindung.betrieb import Punkt, offene_punkte, zustand_laden, zustand_sichern
 from anbindung.bereitstellung import integration_bereitstellen
 from anbindung.buchfuehrung import Buchfuehrung, Messung
-from anbindung.eingaenge import Eingaenge, Entitaeten, als_zahl
+from anbindung.eingaenge import Eingaenge, Entitaeten, als_zahl, eigener_abgasfuehler
 from anbindung.einstellungen import AUSGANG, BETRIEB, LAUSCHEN, ROLLEN, STOERSTELLUNG, ZUSATZ_ROLLEN, EinstellungsFehler, Speicher
 from anbindung.ha_client import HaClient, VerbindungWeg
 from anbindung.schatten import (
@@ -44,6 +44,7 @@ from anbindung.schatten import (
     Verlauf,
 )
 from anbindung.uebertemperatur import UebertempWaechter, wasser_gueltig
+from anbindung.verlauf import LIVE_FELDER
 from anbindung.web import Webserver
 from kern import wartung
 from kern import wasser as kern_wasser
@@ -215,6 +216,8 @@ class App:
         self._lauf_fehler = 0
         self._kalt_ohne_fuehler_seit: Optional[float] = None
         self._neben_fehler: set[str] = set()
+        # Hält die App die Klappe, rechnet der Nachbau der Automation nicht mit, siehe _nachbau_ruht.
+        self._paritaet_ruht = False
         self._nachgefragt = 0.0
         self._fuehler_neustart_zeit = 0.0
         self._warteschlange: asyncio.Queue[tuple[str, tuple]] = asyncio.Queue()
@@ -344,9 +347,10 @@ class App:
     @property
     def app_fuehrt(self) -> bool:
         """False, solange die Helfer der Live-Automation zeigen, was der Ofen tut. Ist die zugewiesene Automation
-        ausgeschaltet, stehen sie still: Dann gälte „Standby“ auch bei vollem Feuer."""
+        ausgeschaltet, stehen sie still: Dann gälte „Standby“ auch bei vollem Feuer. Gibt es die Helfer nicht,
+        gibt es auch keine Automation, der `paritaet` folgen könnte."""
         eid = self._automation_eid()
-        return self.haelt_klappe or bool(eid and self.eingaenge.wert(eid) == "off")
+        return self.haelt_klappe or self.ohne_helfer or bool(eid and self.eingaenge.wert(eid) == "off")
 
     @property
     def im_betrieb(self) -> bool:
@@ -393,8 +397,8 @@ class App:
         for feld in Parameter.feldnamen():
             setattr(self.parameter_neu, feld, eigene.get(feld, getattr(self.eingaenge.parameter, feld)))
         ent = self.eingaenge.ent
-        if self.speicher is not None and "fuehler_art" not in eigene and ent.abgas and not ent.can_alter and "luc" not in ent.abgas:
-            # Nicht gewählt und der Fühler gehört nicht zum LUC: Dessen Druck darf einen toten Fühler nicht verdecken.
+        if self.speicher is not None and "fuehler_art" not in eigene and eigener_abgasfuehler(ent):
+            # Nicht gewählt und der Fühler gehört nicht zum LUC: Dessen Druck und CAN-Alter dürfen einen toten Fühler nicht verdecken.
             self.parameter_neu.fuehler_art = FUEHLER_EIGEN
 
     def tuerkontakt_vorhanden(self) -> bool:
@@ -466,6 +470,10 @@ class App:
         if not self._uebernommen or not self.client.verbunden:
             log.debug("Lauf %s übersprungen", ausloeser)
             return
+        if self.haelt_klappe:
+            # Nach einem Neustart im Betrieb oder wenn die alten Helfer inzwischen gelöscht sind: Sobald die
+            # Regelung ausgeschaltet wird, muss feststehen, wer führt.
+            self.ohne_helfer = self.eingaenge.phase_fehlt()
         if self._oeffnen_bis is not None:
             await self._oeffnen_nachholen(self._uhr())
         self._trennung_pruefen(self._uhr())
@@ -479,7 +487,15 @@ class App:
                 continue
             jetzt = self._uhr()
             eingaben = self.eingaenge.eingaben(jetzt, ausloeser)
-            if regelstand == NEU:
+            t_roh = eingaben.t
+            if regelstand == PARITAET:
+                if await self._nachbau_ruht(jetzt):
+                    self.letzte_eingaben = eingaben
+                    if ausloeser == TICK:
+                        await self._neben("Betriebsstunden", self._betrieb_zaehlen, self._wirklicher_zustand(jetzt), jetzt)
+                    continue
+                steuerung = self.steuerungen[PARITAET]      # nach einer Ruhe neu gebaut
+            else:
                 self.parameter_neu_auffrischen()
                 vorhanden = self.tuerkontakt_vorhanden()
                 eingaben = dataclasses.replace(
@@ -494,12 +510,13 @@ class App:
                 eingaben = self._fuehler_pruefen(eingaben, steuerung.zustand.phase)
                 if self._betrieb and self._pausieren(eingaben, steuerung.zustand.phase, jetzt):
                     await self._halten(jetzt, ausloeser)
+                    await self._neben("Verlauf", self._verlauf_schreiben, regelstand, eingaben, t_roh, jetzt)
                     continue
             try:
                 ergebnis = steuerung.schritt(eingaben)
             except NotImplementedError:
                 if regelstand == PARITAET:
-                    self._fehler_merken(regelstand, eingaben, "NotImplementedError")
+                    await self._fehler_merken(regelstand, eingaben, "NotImplementedError", t_roh, jetzt)
                 else:
                     log.info("Regelstand %s wird vom Kern noch nicht angeboten", regelstand)
                     del self.steuerungen[regelstand]
@@ -507,7 +524,7 @@ class App:
                         await self._stoerung_ausloesen("Der Regelstand „neu“ liefert keine Ergebnisse.")
                 continue
             except Exception as fehler:
-                self._fehler_merken(regelstand, eingaben, repr(fehler))
+                await self._fehler_merken(regelstand, eingaben, repr(fehler), t_roh, jetzt)
                 if regelstand == NEU and self._betrieb:
                     await self._lauf_fehler_behandeln(f"Fehler im Regelkern: {fehler!r}", jetzt, ausloeser)
                 continue
@@ -521,8 +538,7 @@ class App:
             if regelstand == self.fuehrender_regelstand:
                 await self._neben("Abbranddauer", self._dauer_verfolgen, live or ergebnis.zustand, jetzt)
                 self._tuer_merken(eingaben.tuer_offen, jetzt)
-            await self._neben("Verlauf", lambda: self.verlauf.schreiben(
-                regelstand, eingaben, ergebnis, live=live, anzeige=self._anzeige()))
+            await self._neben("Verlauf", self._verlauf_schreiben, regelstand, eingaben, t_roh, jetzt, ergebnis)
             self.letzte[regelstand] = (ergebnis, jetzt)
             self.letzte_eingaben = eingaben
             if regelstand == NEU and self._betrieb:
@@ -584,6 +600,37 @@ class App:
         await self._neben("Wirtschaftlichkeit", self._wirtschaft_pruefen, self._uhr())
         await self._neben("Fühlerprüfung", self._fuehler_hinweise, self._uhr())
         await self._neben("Status", self._status_schreiben)
+
+    async def _nachbau_ruht(self, jetzt: float) -> bool:
+        """`paritaet` bildet die Automation nach. Er führt, solange diese den Ofen stellt (siehe app_fuehrt), und ist
+        bei ausgeschalteter Regelung der Vergleich. Hält die App die Klappe, braucht ihn niemand: Er rechnet nicht und wird nicht gespeichert.
+
+        Danach beginnt er beim wirklichen Zustand des Ofens. Mit dem von vor Tagen meldete er sonst einen
+        Anheizfehler oder buchte eine Auflage, die es nie gab."""
+        ruht = self.haelt_klappe and NEU in self.steuerungen
+        if ruht and not self._paritaet_ruht:
+            self._paritaet_ruht = True
+            self.letzte.pop(PARITAET, None)
+            self._fehler.pop(PARITAET, None)
+            await self._neben("Schattensensoren", self.schatten.ruht, PARITAET, jetzt)
+        elif not ruht and self._paritaet_ruht:
+            self._paritaet_ruht = False
+            stand = self.steuerungen[NEU].zustand if NEU in self.steuerungen else self.eingaenge.startzustand_leer(jetzt)
+            zustand = Zustand(**{feld: getattr(stand, feld) for feld in LIVE_FELDER})
+            try:
+                self.steuerungen[PARITAET] = self._steuerung_fabrik(
+                    self.eingaenge.parameter, zustand, PARITAET, self._takte[PARITAET])
+            except Exception:
+                log.exception("Regelstand %s nicht neu aufgebaut, er rechnet mit dem alten Zustand weiter", PARITAET)
+        return ruht
+
+    def _verlauf_schreiben(self, regelstand: str, eingaben: Any, t_roh: Optional[float], jetzt: float,
+                           ergebnis: Any = None, fehler: Optional[str] = None) -> None:
+        anzeige = self._anzeige()
+        if anzeige is not None and eingaben.t != t_roh:
+            anzeige["t_roh"] = t_roh        # überbrückt oder um den Versatz korrigiert
+        self.verlauf.schreiben(regelstand, eingaben, ergebnis, fehler=fehler,
+                               live=self._wirklicher_zustand(jetzt), anzeige=anzeige)
 
     async def _neben(self, name: str, aufgabe: Callable[..., Any], *args: Any) -> None:
         """Anzeige, Statistik und Protokoll. Ein Fehler darin darf nie das Feuer kosten: eine volle Platte
@@ -892,7 +939,7 @@ class App:
             except Exception as zweiter:
                 log.error("Automation %s nicht wieder eingeschaltet: %r", eid, zweiter)
             raise EinstellungsFehler(f"Die Automation {eid} ließ sich nicht ausschalten. "
-                                     "Die App bleibt im Lauschen.") from fehler
+                                     "Die Regelung bleibt aus.") from fehler
         log.warning("Automation %s ausgeschaltet, die App übernimmt die Klappe", eid)
         return True
 
@@ -940,7 +987,7 @@ class App:
         if len(zeiten) > FREMD_VIELE and not self._fremd_viele_gemeldet:
             self._fremd_viele_gemeldet = True
             rat = ("Prüfe, ob die richtige konkurrierende Automation zugewiesen ist." if self._automation_eid() else
-                   "Weise unter Ein-/Ausgänge die konkurrierende Automation zu, dann schaltet die App sie im Betrieb aus.")
+                   "Weise unter Ein-/Ausgänge die konkurrierende Automation zu, dann schaltet die App sie aus.")
             self._betrieb_melden(f"Klappe Soll wurde in {FREMD_FENSTER_S / 60:.0f} min mehr als {FREMD_VIELE}-mal "
                                  f"von außen überschrieben ({eid}). {rat}", jetzt)
 
@@ -957,7 +1004,7 @@ class App:
             self._hand_aus(jetzt, "Handbetrieb beendet, die Automatik übernimmt.")
             return None
         if not self._betrieb:
-            raise EinstellungsFehler("Handbetrieb geht nur im Betrieb.")
+            raise EinstellungsFehler(HAND_AUS_TEXT)
         if self.einmessen_handregelung:
             raise EinstellungsFehler("Beim Einmessen steht die Klappe auf 100 %, geregelt wird an den Ofenklappen. "
                                      "Handbetrieb geht erst danach.")
@@ -986,7 +1033,7 @@ class App:
             self.verlauf.aenderung(jetzt, "brennstoff", alt, neu)
             self._auflage_umbuchen(jetzt, neu)
             text = (BRIKETT_TEXT if neu == BRIKETTS else HOLZ_TEXT) + ("" if self.im_betrieb else
-                                                                         " Im Lauschen wirkt das nicht auf den Ofen.")
+                                                                         " Die Regelung ist aus, das wirkt noch nicht auf den Ofen.")
             self.meldungen.appendleft({"zeit": jetzt, "text": text})
             self.benachrichtiger.melden("briketts", text)
         return neu
@@ -1055,7 +1102,7 @@ class App:
         if self.speicher is None or self.speicher.hand_bis is None:
             return
         if not self._betrieb:
-            self._hand_aus(jetzt, "Handbetrieb beendet, weil die App im Lauschen ist.")
+            self._hand_aus(jetzt, "Handbetrieb beendet, weil die Regelung aus ist.")
         elif not self.speicher.hand_aktiv(jetzt):
             text = f"Handbetrieb nach {self.speicher.hand_dauer_min:.0f} min beendet, die Automatik übernimmt."
             self._hand_aus(jetzt, text)
@@ -1095,7 +1142,7 @@ class App:
         if self.einmessung is not None:
             return "Es läuft schon eine Aufzeichnung."
         if not self._betrieb:
-            return "Nur im Betrieb möglich. Bitte erst auf Betrieb schalten."
+            return "Nur bei eingeschalteter Regelung möglich. Einschalten unter Service."
         t = self.eingaenge.temperatur_c(self.speicher.rollen.get("abgas"))
         if t_gueltig(t):
             if t < self.parameter_neu.t_kalt:
@@ -1333,7 +1380,7 @@ class App:
             self._anlaufschutz = True
             self.verlauf.aenderung(jetzt, "modus", alt, BETRIEB)
             log.warning("Betrieb eingeschaltet, die App steuert die Klappe")
-            self.benachrichtiger.melden("betrieb", "Betrieb: Die App steuert jetzt die Klappe.")
+            self.benachrichtiger.melden("betrieb", "Regelung eingeschaltet: Die App steuert die Klappe.")
             return []
         return await self._ins_warteschlange(arbeit)
 
@@ -1352,8 +1399,8 @@ class App:
                 self.client.betrieb_freigeben([klappe])
                 self._oeffnen_bis = jetzt + OEFFNEN_NACHHOLEN_S
             folge = "Die Klappe steht auf 100 %." if offen else "Die Klappe konnte NICHT geöffnet werden, bitte prüfen!"
-            log.warning("Zurück auf Lauschen, %s", folge)
-            self.benachrichtiger.melden("betrieb", f"Lauschen: Die App steuert die Klappe nicht mehr. {folge}")
+            log.warning("Regelung ausgeschaltet, %s", folge)
+            self.benachrichtiger.melden("betrieb", f"Regelung ausgeschaltet. {folge}")
             return offen
         return await self._ins_warteschlange(arbeit)
 
@@ -1364,7 +1411,7 @@ class App:
         """
         async def arbeit() -> dict:
             if not self._betrieb:
-                raise EinstellungsFehler(QUITTIEREN_LAUSCHEN_TEXT if self.stoerung is None else QUITTIEREN_STOERUNG_TEXT)
+                raise EinstellungsFehler(QUITTIEREN_AUS_TEXT if self.stoerung is None else QUITTIEREN_STOERUNG_TEXT)
             neu = self.steuerungen.get(NEU)
             phase_vorher = neu.zustand.phase if neu is not None else None
             klappe = self.ausgaenge.stoerung_quittieren()
@@ -1636,7 +1683,7 @@ class App:
             log.exception("Laufzeiten nicht erfasst")
 
     def _betrieb_zaehlen(self, zustand: Any, jetzt: float) -> None:
-        if self.speicher is None or zustand.phase not in _BETRIEB_PHASEN:
+        if self.speicher is None or zustand is None or zustand.phase not in _BETRIEB_PHASEN:
             return
         self.speicher.betrieb_addieren(self._takte[PARITAET])
         if jetzt - self._betrieb_gespeichert >= _BETRIEB_SPEICHERN_S:
@@ -1646,10 +1693,10 @@ class App:
             except ValueError:
                 pass    # bereits geloggt, der Zähler bleibt im Speicher
 
-    def _fehler_merken(self, regelstand: str, eingaben: Any, text: str) -> None:
+    async def _fehler_merken(self, regelstand: str, eingaben: Any, text: str, t_roh: Optional[float], jetzt: float) -> None:
         log.exception("Fehler im Kern, Regelstand %s", regelstand)
         self._fehler[regelstand] = text
-        self.verlauf.schreiben(regelstand, eingaben, fehler=text)
+        await self._neben("Verlauf", self._verlauf_schreiben, regelstand, eingaben, t_roh, jetzt, None, text)
 
     async def _status_schreiben(self) -> None:
         wert = STATUS_FEHLER if self._fehler else STATUS_OK
@@ -1710,6 +1757,7 @@ class App:
     async def laufen(self, stopp: asyncio.Event) -> None:
         if self.speicher is not None:
             self.eingaenge.tauschen(self.speicher.entitaeten(), self.zusatz_entitaeten(), [], self._uhr())
+        await self._neben("Verlauf", self.verlauf.starten)
         aufgaben = [
             asyncio.create_task(self.client.laufen()),
             asyncio.create_task(self._arbeiter()),
@@ -1731,6 +1779,7 @@ class App:
             except asyncio.TimeoutError:
                 log.error("Abschluss des Einmessens beim Beenden nicht fertig geworden")
             self.benachrichtiger.abbrechen()
+            await self._neben("Verlauf", asyncio.to_thread, self.verlauf.schliessen)
             if self.buchfuehrung is not None:
                 self.buchfuehrung.sichern(True)
             if self.client.verbunden:

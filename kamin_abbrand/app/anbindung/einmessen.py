@@ -41,7 +41,7 @@ ENDE_TEXTE = {
     ENDE_KEIN_FEUER: "Kein Feuer erkannt (60 min)",
     ENDE_KALT: "Ofen kalt vor dem letzten Nachlegen",
     ENDE_HOECHSTDAUER: "Höchstdauer 8 h erreicht",
-    ENDE_LAUSCHEN: "App auf Lauschen gewechselt",
+    ENDE_LAUSCHEN: "Regelung ausgeschaltet",
     ENDE_NEUSTART: "App neu gestartet",
     ENDE_FEHLER: "Fehler beim Aufzeichnen",
 }

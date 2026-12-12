@@ -88,5 +88,5 @@ def test_umstellen_im_lauschen_meldet_dass_es_nicht_wirkt():
     async def pruefung(app, s):
         assert app.brennstoff_setzen("Briketts") == "Briketts"
         assert "Automatikregler auf 2 Uhr" in app.meldungen[0]["text"]
-        assert "Lauschen" in app.meldungen[0]["text"]
+        assert "Die Regelung ist aus" in app.meldungen[0]["text"]
     _mit_app(pruefung, "Standby", "30", lambda s: None)

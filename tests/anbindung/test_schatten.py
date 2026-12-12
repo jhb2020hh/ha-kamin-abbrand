@@ -1,9 +1,8 @@
 import asyncio
-import json
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from anbindung.schatten import Schatten, Verlauf
-from kern.typen import NEU, PARITAET, Eingaben, Ergebnis, Meldung, Zustand
+from anbindung.schatten import Schatten
+from kern.typen import NEU, PARITAET, Ergebnis, Zustand
 
 JETZT = datetime(2026, 11, 6, 23, 59, 50).timestamp()
 
@@ -83,54 +82,6 @@ def test_vergessen_schreibt_alles_neu():
         assert len(schreiber.aufrufe) == 2
 
     asyncio.run(ablauf())
-
-
-def zeilen(pfad):
-    return [json.loads(z) for z in pfad.read_text(encoding="utf-8").splitlines()]
-
-
-def test_verlauf_eine_zeile_je_lauf_mit_eingaben_und_ergebnis(tmp_path):
-    verlauf = Verlauf(tmp_path)
-    erg = ergebnis()
-    erg.meldungen.append(Meldung("Störung", "Tür offen"))
-    erg.uebergang = ("Glut", "Abbrand")
-    verlauf.schreiben(PARITAET, Eingaben(jetzt=JETZT, t=None), erg)
-    verlauf.schreiben(NEU, Eingaben(jetzt=JETZT, t=100.0), fehler="ValueError()")
-    erste, zweite = zeilen(tmp_path / "verlauf-2026-11-06.jsonl")
-    assert erste["regelstand"] == "paritaet"
-    assert erste["eingaben"]["t"] is None
-    assert erste["ergebnis"]["zustand"]["phase"] == "Abbrand"
-    assert erste["ergebnis"]["meldungen"][0]["titel"] == "Störung"
-    assert zweite["ergebnis"] is None and zweite["fehler"] == "ValueError()"
-
-
-def test_verlauf_rotiert_um_mitternacht(tmp_path):
-    verlauf = Verlauf(tmp_path)
-    verlauf.schreiben(PARITAET, Eingaben(jetzt=JETZT, t=1.0), ergebnis())
-    verlauf.schreiben(PARITAET, Eingaben(jetzt=JETZT + 20, t=2.0), ergebnis())
-    assert len(zeilen(tmp_path / "verlauf-2026-11-06.jsonl")) == 1
-    assert len(zeilen(tmp_path / "verlauf-2026-11-07.jsonl")) == 1
-
-
-def test_verlauf_loescht_nach_30_tagen_und_nur_eigene_dateien(tmp_path):
-    heute = datetime.fromtimestamp(JETZT).date()
-    namen = {
-        tage: tmp_path / f"verlauf-{(heute - timedelta(days=tage)).isoformat()}.jsonl"
-        for tage in (1, 30, 31, 90)
-    }
-    for pfad in namen.values():
-        pfad.write_text("{}\n")
-    fremd = [tmp_path / "verlauf-kaputt.jsonl", tmp_path / "options.json"]
-    for pfad in fremd:
-        pfad.write_text("x")
-    Verlauf(tmp_path).schreiben(PARITAET, Eingaben(jetzt=JETZT, t=1.0), ergebnis())
-    assert namen[1].exists() and namen[30].exists()
-    assert not namen[31].exists() and not namen[90].exists()
-    assert all(p.exists() for p in fremd)
-
-
-def test_verlauf_ueberlebt_plattenfehler(tmp_path):
-    Verlauf(tmp_path / "fehlt").schreiben(PARITAET, Eingaben(jetzt=JETZT, t=1.0), ergebnis())
 
 
 def test_sensor_reinigung_zustaende_und_attribute():

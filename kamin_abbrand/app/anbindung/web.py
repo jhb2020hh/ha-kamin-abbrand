@@ -24,13 +24,14 @@ from anbindung.benachrichtigung import ARTEN, dienst_gueltig, geraete_aus_dienst
 from anbindung.bereitstellung import eigener_host
 from anbindung import ansicht
 from anbindung import einmessen as einmess
-from anbindung.ansicht import (AUTOTUNE_GESPERRT, BEOBACHTUNG_TEXT, BETRIEB_NUR_HA_TEXT, HAND_LAUSCHEN_TEXT,
-                               QUITTIEREN_LAUSCHEN_TEXT)
+from anbindung.ansicht import (AUTOTUNE_GESPERRT, BEOBACHTUNG_TEXT, BETRIEB_NUR_HA_TEXT, HAND_AUS_TEXT,
+                               QUITTIEREN_AUS_TEXT)
 from anbindung.eingaenge import als_zahl
 from anbindung.einstellungen import (BETRIEB, EIGENE_FELDER, FELDER, LAUSCHEN, LEISTUNG_VORGABE, PARAMETER_THEMEN,
                                      REGLER2_FELDER, REGLER_FELDER, ROLLEN, STRATEGIE_FELD, EinstellungsFehler, RueckfrageNoetig,
                                      rueckfrage_text)
 from anbindung.ha_client import VerbindungWeg
+from anbindung.verlauf import verlauf_mb
 from kern import autotune
 from kern.typen import NUR_APP_FELDER, Parameter
 
@@ -38,12 +39,13 @@ log = logging.getLogger(__name__)
 
 INGRESS_PROXY = "172.30.32.2"
 PORT_OBERFLAECHE = 8099
+STATIK_DATEIEN = ("app.js", "verlauf.js", "einmessen.js", "app.css", "verlauf.css")
 PORT_INTEGRATION = 8100
 STATIK = Path(__file__).parent.parent / "web"
 KATALOG_GUELTIG_S = 10.0
 MAX_STUNDEN = 12.0
 MAX_KWH = 1_000_000.0
-VERSION = "0.5.7"     # Wie version in config.yaml, ein Test prüft das.
+VERSION = "0.6.0"     # Wie version in config.yaml, ein Test prüft das.
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -159,7 +161,7 @@ class Webserver:
     async def _index(self, _: web.Request) -> web.StreamResponse:
         # Der Versionsanhang erreicht auch Browser, die ein altes app.js noch für frisch halten.
         seite = (STATIK / "index.html").read_text(encoding="utf-8")
-        for datei in ("app.js", "app.css"):
+        for datei in STATIK_DATEIEN:
             seite = seite.replace(f'statik/{datei}"', f'statik/{datei}?v={VERSION}"')
         return web.Response(text=seite, content_type="text/html", headers={"Cache-Control": "no-cache"})
 
@@ -168,7 +170,9 @@ class Webserver:
 
     async def _verlauf(self, anfrage: web.Request) -> web.Response:
         stunden = min(max(float(anfrage.query.get("stunden", 3)), 1.0), MAX_STUNDEN)
-        daten = await asyncio.to_thread(ansicht.verlauf_lesen, self.ordner, stunden)
+        # Ohne Kaminzug fehlt die Spalte ganz. Früher Aufgezeichnetes zeigt sie nach dem Abwählen auch nicht mehr.
+        mit_zug = bool(self.app.speicher and self.app.speicher.rollen.get("druck"))
+        daten = await asyncio.to_thread(ansicht.verlauf_lesen, self.ordner, stunden, mit_zug=mit_zug)
         return web.json_response(daten)
 
     async def _wirtschaft(self, anfrage: web.Request) -> web.Response:
@@ -279,7 +283,7 @@ class Webserver:
         """Zuweisungen und Anlage bestimmen, was geschaltet wird. Im Betrieb bleiben sie stehen."""
         if not self.app.im_betrieb:
             return None
-        return web.json_response({"fehler": "Im Betrieb nicht änderbar. Bitte erst auf Lauschen schalten."}, status=409)
+        return web.json_response({"fehler": "Nicht änderbar, solange die Regelung eingeschaltet ist. Ausschalten unter Service."}, status=409)
 
     async def _betrieb_setzen(self, anfrage: web.Request) -> web.Response:
         inhalt = await anfrage.json()
@@ -288,7 +292,7 @@ class Webserver:
             if modus == BETRIEB:
                 offen = await self.app.betrieb_anfordern(inhalt.get("bestaetigung"), VERSION)
                 if offen:
-                    return web.json_response({"fehler": "Der Betrieb ist noch nicht erlaubt.",
+                    return web.json_response({"fehler": "Die Regelung lässt sich noch nicht einschalten.",
                                               "offen": [p.als_dict() for p in offen]}, status=409)
                 return web.json_response({"ok": True, "modus": self.app.modus})
             if modus == LAUSCHEN:
@@ -352,8 +356,11 @@ class Webserver:
         nur_app = name in NUR_APP_FELDER     # kein Helfer, kein Wert in der Automation
         helfer = f"input_number.{app.eingaenge.praefix}_{name}"
         hat_helfer = not nur_app and app.eingaenge.eintrag(helfer) is not None
-        quelle = "Eigener Wert der App" if eigen is not None else ("Live-Helfer" if hat_helfer else "Vorgabe")
+        quelle = "Eigener Wert der App" if eigen is not None else ("Helfer in Home Assistant" if hat_helfer else "Vorgabe")
         wert = eigen if eigen is not None else getattr(app.eingaenge.parameter, name)
+        if name == "fuehler_art" and eigen is None:
+            app.parameter_neu_auffrischen()
+            wert, quelle = app.parameter_neu.fuehler_art, "Automatisch erkannt"
         return dataclasses.asdict(feld) | {"wert": wert, "quelle": quelle, "eigen": eigen is not None,
                                             "vorgabe": getattr(Parameter(), name) if nur_app else None,
                                             "live": None if nur_app else getattr(app.eingaenge.parameter, name),
@@ -417,7 +424,7 @@ class Webserver:
             raise ValueError
         an = bool(inhalt.get("an"))
         if an and not self.app.im_betrieb:
-            return web.json_response({"fehler": HAND_LAUSCHEN_TEXT}, status=409)
+            return web.json_response({"fehler": HAND_AUS_TEXT}, status=409)
         if inhalt.get("klappe") is not None:
             self._setzen("klappe_manuell", inhalt["klappe"])
         dauer = inhalt.get("dauer_min")
@@ -426,7 +433,7 @@ class Webserver:
 
     async def _quittieren(self, _: web.Request) -> web.Response:
         if not self.app.im_betrieb:
-            return web.json_response({"fehler": QUITTIEREN_LAUSCHEN_TEXT}, status=409)
+            return web.json_response({"fehler": QUITTIEREN_AUS_TEXT}, status=409)
         return web.json_response({"ok": True} | await self.app.quittieren())
 
     async def _vorschlag_rechnen(self) -> Any:
@@ -515,7 +522,6 @@ class Webserver:
     async def _service(self, _: web.Request) -> web.Response:
         app = self.app
         stand = ansicht.status(app)
-        verlauf_mb = sum(p.stat().st_size for p in self.ordner.glob("verlauf-*.jsonl")) / 1e6 if self.ordner.exists() else 0
         return web.json_response({
             "version": VERSION,
             "verbunden": app.client.verbunden,
@@ -525,7 +531,7 @@ class Webserver:
             "meldungen": list(app.meldungen),
             "aenderungen": await asyncio.to_thread(ansicht.aenderungen_lesen, self.ordner),
             "ohne_helfer": app.ohne_helfer,
-            "verlauf_mb": round(verlauf_mb, 1),
+            "verlauf_mb": round(await asyncio.to_thread(verlauf_mb, self.ordner), 1),
             "integration": app.integration_stand,
             "token": app.speicher.token,
             "host": eigener_host(),

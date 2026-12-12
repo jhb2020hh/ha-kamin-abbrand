@@ -1,8 +1,8 @@
 name: "Kamin Abbrand"
-version: "0.5.7"
+version: "0.6.0"
 slug: kamin_abbrand
 url: "https://github.com/jhb2020hh/ha-kamin-abbrand"
-description: "Abbrandüberwachung und Klappensteuerung für den Kaminofen, mit Kostenvergleich und Wasserseite. Startet im Modus Lauschen."
+description: "Abbrandüberwachung und Klappensteuerung für den Kaminofen, mit Kostenvergleich und Wasserseite. Nach der Installation ist die Regelung aus."
 arch:
   - aarch64
   - amd64
@@ -24,9 +24,9 @@ map:
   - addon_config:rw
   # Nur für den Ordner custom_components/kamin_abbrand, siehe anbindung/bereitstellung.py.
   - homeassistant_config:rw
-# Der Verlauf kann einige Hundert MB erreichen und gehört nicht in jede Sicherung.
+# Der Verlauf (bis 25 MB, auch gepackt als .jsonl.gz) gehört nicht in jede Sicherung.
 backup_exclude:
-  - "*.jsonl"
+  - "*.jsonl*"
 options:
   log_stufe: info
   helfer_praefix: kamin_abbrand

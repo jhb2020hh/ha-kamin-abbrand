@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0
+
+- Geändert: Die Regelung schaltest du jetzt auf der Seite „Service“ ein und aus. Auf der Startseite steht dazu nur noch etwas, wenn sie aus ist oder nach einer Störung.
+- Geändert: Statt „Lauschen“ und „Betrieb“ heißt es „Regelung aus“ und „Regelung ein“. In Home Assistant heißt der Sensor „Lauschen“ jetzt „Nur Anzeige“, seine Entitäts-ID bleibt.
+- Neu: Der Verlauf ist neu gebaut, vor allem fürs Handy. Wischst du mit dem Finger über die Grafik, zeigt eine feste Zeile darüber Uhrzeit, Phase und alle Werte. Es wird kein Text mehr markiert, senkrecht scrollt die Seite wie gewohnt.
+- Neu: Temperatur, Klappe und Pumpe, Wärmeleistung und Kaminzug haben im Verlauf je ein eigenes Feld mit eigener Achse. Der Zeitraum ist wählbar: 1, 3, 6 oder 12 Stunden. Kurze Spitzen und Phasenwechsel bleiben sichtbar.
+- Geändert: Beim Einmessen liest Wischen neben den Punkten nur ab. Eng liegende Punkte lassen sich einzeln greifen.
+- Geändert: Der Verlauf braucht unter 10 MB statt 800 MB für 30 Tage, höchstens 25 MB. Bei Feuer bleibt die volle Auflösung, bei kaltem Ofen schreibt die App nur alle fünf Minuten oder wenn sich etwas ändert. Vorhandene Dateien wandelt sie nach dem Update im Hintergrund um, das dauert einige Minuten.
+- Geändert: Der Drucksensor (Kaminzug) ist entbehrlich. Fehlt er, verschwinden nur Kachel und Linie.
+- Korrigiert: „Klappe folgt nicht“ meldete sich, obwohl der Antrieb nur unterwegs war. Eine klemmende Klappe fällt jetzt auch auf, wenn sich das Soll ständig ändert.
+- Korrigiert: Ein eigener Abgasfühler, der verstummt, konnte unbemerkt bleiben, solange noch das Alter des LUC-Signals zugewiesen war.
+- Korrigiert: War die Regelung aus und gab es keine eigene Automation, rechnete die App mit deren alten Regeln und nannte den LEDA LUC in Nachrichten. Jetzt gilt immer die Rechnung der App.
+- Korrigiert: Ist die Regelung aus, zeigt die Startseite die wirkliche Klappenstellung statt der gerechneten.
+- Geändert: Solange die App die Klappe stellt, rechnet sie die alte Automation nicht mehr mit. Die Sensoren `sensor.kamin_app_p_*` sind dann nicht verfügbar.
+
 ## 0.5.7
 
 - Geändert: Bei einer Störung fällt die App nicht mehr auf die alte Automation in Home Assistant zurück. Sie schaltet die Regelung ab, stellt die Klappe fest auf die neue „Klappe bei Störung“ (Vorgabe 30 %, bei offener Tür 100 %), schickt eine Nachricht und wartet, bis die Regelung von Hand wieder eingeschaltet wird. Das gilt auch nach einem Neustart der App.

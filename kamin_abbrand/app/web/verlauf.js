@@ -1,0 +1,438 @@
+"use strict";
+// Teil der Oberfläche, wird vor app.js geladen und nutzt dessen Helfer (h, farbe, zahl, dauer, api) erst beim Zeichnen.
+// ---- Verlauf: reine Hilfsfunktionen (ohne DOM) ----
+// feld: das Teilbild mit eigener Achse. zu: Der Wert steht in der Ablesung klein unter dieser Reihe.
+// stufe: gilt bis zum nächsten Punkt, dazwischen wird nicht schräg verbunden.
+const REIHEN = [
+  { k: "t", name: "Abgas", einheit: "°C", farbe: "--reihe-abgas", feld: "t", breite: 2.2, flaeche: true },
+  { k: "ziel", name: "Ziel", einheit: "°C", farbe: "--reihe-abgas", feld: "t", breite: 1.5, strich: "6 4", stufe: true, zu: "t" },
+  { k: "twt", name: "Wärmetauscher", einheit: "°C", farbe: "--reihe-twt", feld: "t", breite: 2, stellen: 1 },
+  { k: "klappe", name: "Klappe Soll", kurz: "Klappe", einheit: "%", farbe: "--reihe-klappe", feld: "k", breite: 2, flaeche: true, stufe: true },
+  { k: "klappe_ist", name: "Klappe Ist", kurz: "Ist", einheit: "%", farbe: "--reihe-klappe", feld: "k", breite: 1.5, strich: "3 3", zu: "klappe" },
+  { k: "pumpe", name: "Pumpe", einheit: "%", farbe: "--reihe-pumpe", feld: "k", breite: 1.8 },
+  { k: "leistung", name: "Wärmeleistung", einheit: "kW", farbe: "--reihe-leistung", feld: "kw", breite: 2, stellen: 1, flaeche: true },
+  { k: "zug", name: "Kaminzug", einheit: "Pa", farbe: "--reihe-zug", feld: "zug", breite: 2, stellen: 1, flaeche: true },
+];
+// hoehe: [schmal, breit] in Pixeln. spanne: mindestens gezeigter Höchstwert.
+const GRAFIK_FELDER = [
+  { k: "t", titel: () => "Temperatur", einheit: "°C", spanne: 100, hoehe: [196, 240], marken: 5 },
+  { k: "k", titel: (an) => [an.some((r) => r.k !== "pumpe") && "Klappe", an.some((r) => r.k === "pumpe") && "Pumpe"].filter(Boolean).join(" und "),
+    einheit: "%", fest: { von: 0, bis: 100, schritt: 50 }, hoehe: [92, 116] },
+  { k: "kw", titel: () => "Wärmeleistung", einheit: "kW", spanne: 4, hoehe: [62, 80], marken: 2 },
+  { k: "zug", titel: () => "Kaminzug", einheit: "Pa", spanne: 10, hoehe: [62, 80], marken: 2 },
+];
+const reihenWerte = (d, k) => ((d && d[k]) || []).filter((v) => v !== null && v !== undefined);
+const reiheDa = (d, r) => ((d && d[r.k]) || []).some((v) => v !== null && v !== undefined);
+// Index der Zeit, die z am nächsten liegt (Binärsuche, die Abstände dürfen ungleich sein). -1 ohne Zeiten.
+function naechsterIndex(zeiten, z) {
+  if (!zeiten || zeiten.length === 0) return -1;
+  let a = 0, b = zeiten.length - 1;
+  while (b - a > 1) { const m = (a + b) >> 1; if (zeiten[m] <= z) a = m; else b = m; }
+  return Math.abs(zeiten[a] - z) <= Math.abs(zeiten[b] - z) ? a : b;
+}
+// Achse mit runden Werten: etwa `anzahl` Schritte zwischen von und bis, beide Enden auf einer Marke.
+function achseRund(min, max, anzahl) {
+  const roh = Math.max(max - min, 1e-9) / anzahl, zehner = 10 ** Math.floor(Math.log10(roh));
+  const schritt = [1, 2, 5, 10].map((f) => f * zehner).find((s) => s >= roh * 0.999);
+  return { von: Math.floor(min / schritt + 1e-9) * schritt, bis: Math.ceil(max / schritt - 1e-9) * schritt, schritt };
+}
+const ZEIT_SCHRITTE = [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360].map((m) => m * 60);
+// Zeitmarken auf vollen Minuten oder Stunden der Ortszeit, höchstens `anzahl` Stück.
+function zeitMarken(von, bis, anzahl) {
+  const schritt = ZEIT_SCHRITTE.find((s) => (bis - von) / s <= anzahl) || 43200;
+  const versatz = new Date(von * 1000).getTimezoneOffset() * 60, marken = [];
+  for (let z = Math.ceil((von - versatz) / schritt) * schritt + versatz; z <= bis; z += schritt) marken.push(z);
+  return marken;
+}
+// Zusammenhängende Abschnitte gleicher Phase: [{phase, von, bis}]. Jeder reicht bis zum Beginn des nächsten.
+function phasenAbschnitte(zeiten, phasen) {
+  const teile = [], n = zeiten.length;
+  for (let i = 0; i < n; i++) {
+    const letzter = teile[teile.length - 1], p = (phasen || [])[i] || null;
+    if (letzter && letzter.phase === p) { letzter.bis = zeiten[i]; continue; }
+    if (letzter) letzter.bis = zeiten[i];
+    teile.push({ phase: p, von: zeiten[i], bis: zeiten[i] });
+  }
+  return teile.filter((t) => t.phase !== null);
+}
+// Schwarz oder Weiß auf einer Farbe (#rrggbb), je nachdem, was den größeren Kontrast hat (immer mindestens 4,5:1).
+function schriftAuf(hex) {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (!m) return "#fff";
+  const [r, g, b] = m.slice(1).map((w) => { const c = parseInt(w, 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+  return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) >= 4.5 ? "#fff" : "#000";
+}
+const uhrKurz = (z) => new Date(z * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+
+// ---- Grafik ------------------------------------------------------------
+const GRAFIK_HALTEN_MS = 350;       // So lange ruhig halten führt das Fadenkreuz auch ohne Wischen.
+const GRAFIK_NACHLAUF_MS = 1800;    // So lange bleibt der Wert nach dem Loslassen stehen.
+let grafikNr = 0;
+let grafikOffen = null;             // zuletzt gebaute Grafik, für den Wechsel zwischen hell und dunkel
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (grafikOffen && grafikOffen.isConnected) grafikOffen.neuZeichnen(); });
+let grafikMass = null;
+function textBreite(text, schrift) {
+  grafikMass = grafikMass || document.createElement("canvas").getContext("2d");
+  grafikMass.font = schrift;
+  return grafikMass.measureText(text).width;
+}
+/* Ablesezeile und Grafik in echten Pixeln. Liefert ein Element mit setzen(daten, optionen), melden(text), neuZeichnen().
+   Optionen (alle frei): reihen; von/bis als Zeitraum statt des Datenbereichs; tuer (Band aus d.tuer); leer (Hinweis ohne Daten);
+   bezug(zeit, istLetzter) → Text neben der Uhrzeit; marker [{zeit, text, titel}]; zusatz(g) zeichnet eigene Ebenen;
+   tipp(zeit) beim Antippen einer freien Stelle (oder Eingabetaste); griff(g, x, y, ziel, finger) → null oder
+   {zeit, ziehen(zeit), fertig(zeit), antippen(), abbruch()}. */
+function grafik(daten, optionen = {}) {
+  const NS = "http://www.w3.org/2000/svg", nr = ++grafikNr;
+  const s = (tag, a, text) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); if (text !== undefined) e.textContent = text; return e; };
+  let d = daten || {}, o = optionen;
+  let breite = 0, bild = null;              // bild: Maße und Elemente der gezeichneten Grafik
+  let wahl = null;                          // gewählte Zeit, null = neuester Wert
+  let finger = null, wartend = null, takt = 0, zeigerX = 0, uhrHalten = 0, uhrNachlauf = 0, uhrSprache = 0;
+
+  const aUhr = h("b", { klasse: "ablese-uhr" }), aBezug = h("span", { klasse: "ablese-bezug" });
+  const aPunkt = h("i", {}), aName = h("span", {}), aPhase = h("span", { klasse: "ablese-phase" }, aPunkt, aName);
+  const aFelder = h("div", { klasse: "ablese-felder" });
+  const ablese = h("div", { klasse: "ablese", "aria-hidden": "true" }, h("div", { klasse: "ablese-kopf" }, aUhr, aBezug, aPhase), aFelder);
+  const buehne = h("div", { klasse: "grafik-buehne", tabindex: "0", role: "slider", "aria-orientation": "horizontal", "aria-valuemin": "0" });
+  const hinweis = h("p", { klasse: "grafik-hinweis leise" });
+  const rahmen = h("div", { klasse: "grafik" }, ablese, buehne, hinweis);
+
+  const zeiten = () => d.zeit || [];
+  const aktiveReihen = () => (o.reihen || REIHEN).filter((r) => reiheDa(d, r));
+  const schmal = () => (breite || innerWidth - 60) < 560;
+  const aufbau = () => {
+    const an = aktiveReihen(), sch = schmal() ? 0 : 1, tuer = !!o.tuer && (d.tuer || []).includes(1);
+    let y = 22 + (tuer ? 9 : 0);
+    const felder = GRAFIK_FELDER.filter((f) => an.some((r) => r.feld === f.k)).map((f) => {
+      const oben = y + 24, hoehe = f.hoehe[sch]; y = oben + hoehe;
+      return { ...f, oben, unten: y, reihen: an.filter((r) => r.feld === f.k) };
+    });
+    return { an, felder, tuer, plotUnten: y, gesamt: y + 26 };
+  };
+  const hinweisText = () => {
+    const n = zeiten().length;
+    if (n === 0) return o.leer || "Für diesen Zeitraum liegen noch keine Daten vor.";
+    if (aktiveReihen().length === 0) return REIHEN.some((r) => reiheDa(d, r)) ? "Alle Linien sind ausgeblendet. Tippe unten auf einen Namen, um sie zu zeigen." : "In diesem Zeitraum gibt es keine Messwerte.";
+    if (n === 1) return `In diesem Zeitraum gibt es erst einen Messwert von ${uhrKurz(zeiten()[0])} Uhr.`;
+    return "";
+  };
+
+  // ---- Ablesezeile ----
+  let ableseFelder = [];
+  const ableseBauen = (an) => {
+    const haupt = an.filter((r) => !an.some((q) => q.k === r.zu));
+    ableseFelder = haupt.map((r) => ({ r, unter: an.find((q) => q.zu === r.k), wert: h("span", {}), klein: h("div", { klasse: "ablese-unter" }) }));
+    aFelder.classList.toggle("vier", haupt.length === 4);
+    aFelder.replaceChildren(...ableseFelder.map((f) => h("div", { klasse: "ablese-feld", stil: `--c:var(${f.r.farbe})` },
+      h("div", { klasse: "ablese-name" }, h("i", { klasse: f.r.strich ? "gestrichelt" : "" }), f.r.kurz && !f.r.zu ? f.r.kurz : f.r.name),
+      h("div", { klasse: "ablese-wert" }, f.wert, h("small", {}, f.r.einheit)), f.unter && f.klein)));
+  };
+  const werteText = (i) => [uhrKurz(zeiten()[i]), (d.phase || [])[i], ...aktiveReihen().map((r) => { const v = (d[r.k] || [])[i]; return v === null || v === undefined ? null : `${r.name} ${zahl(v, r.stellen || 0)} ${r.einheit}`; })].filter(Boolean).join(", ");
+  const ansagen = () => {
+    const i = index();
+    if (i < 0) return;
+    buehne.setAttribute("aria-valuenow", i); buehne.setAttribute("aria-valuetext", werteText(i));
+  };
+  // Für Screenreader erst, wenn die Auswahl kurz steht: Sonst liest er jeden überfahrenen Punkt vor.
+  const spaeterAnsagen = () => { clearTimeout(uhrSprache); uhrSprache = setTimeout(ansagen, 250); };
+  const index = () => wahl === null ? zeiten().length - 1 : naechsterIndex(zeiten(), wahl);
+  const zeigen = () => {
+    const i = index();
+    if (!bild || i < 0) return;
+    const z = zeiten()[i], fest = wahl !== null, phase = (d.phase || [])[i], heute = new Date().toDateString() === new Date(z * 1000).toDateString();
+    ablese.classList.toggle("aktiv", fest);
+    aUhr.textContent = (o.bezug || heute ? "" : new Date(z * 1000).toLocaleDateString("de-DE", { weekday: "short" }) + " ") + uhrKurz(z);
+    aBezug.textContent = o.bezug ? o.bezug(z, i === zeiten().length - 1) : "";
+    aName.textContent = phase || "–";
+    aPunkt.style.background = `var(${PHASE_FARBE[phase] || "--standby"})`;
+    for (const f of ableseFelder) {
+      f.wert.textContent = zahl((d[f.r.k] || [])[i], f.r.stellen || 0);
+      f.klein.textContent = f.unter ? `${f.unter.kurz || f.unter.name} ${zahl((d[f.unter.k] || [])[i], f.unter.stellen || 0)}` : "";
+    }
+    const px = bild.x(z);
+    for (const p of bild.punkte) {
+      const v = d[p.r.k][i], da = v !== null && v !== undefined;
+      p.el.setAttribute("visibility", da ? "visible" : "hidden");
+      if (da) p.el.setAttribute("transform", `translate(${px.toFixed(1)} ${p.y(v).toFixed(1)})`);
+    }
+    bild.faden.setAttribute("visibility", fest ? "visible" : "hidden");
+    const fx = Math.min(Math.max(px, 23), breite - 23);      // Mitte der Zeitfahne, Marken darunter weichen ihr aus
+    for (const m of bild.zeitTexte) m.el.setAttribute("visibility", fest && Math.abs(m.xm - fx) < 42 ? "hidden" : "visible");
+    if (fest) {
+      bild.linie.setAttribute("transform", `translate(${px.toFixed(1)} 0)`);
+      bild.linie.setAttribute("visibility", finger && finger.griff ? "hidden" : "inherit");
+      bild.fahne.setAttribute("transform", `translate(${fx.toFixed(1)} 0)`);
+      bild.fahnenText.textContent = uhrKurz(z);
+    }
+  };
+  const waehlen = (z) => { wahl = z; zeigen(); spaeterAnsagen(); };
+  const loslassen = () => { clearTimeout(uhrNachlauf); if (wahl === null) return; wahl = null; zeigen(); spaeterAnsagen(); };
+
+  // ---- Zeichnen ----
+  const zeichnen = () => {
+    const text = hinweisText(), a = aufbau();
+    rahmen.classList.toggle("ohne-daten", !!text);
+    hinweis.textContent = text;
+    buehne.style.height = `${a.gesamt}px`;
+    bild = null;
+    if (text) return;
+    ableseBauen(a.an);
+    buehne.setAttribute("aria-valuemax", zeiten().length - 1);
+    buehne.setAttribute("aria-label", `Verlauf: ${a.an.map((r) => r.name).join(", ")}. Pfeiltasten wählen den Zeitpunkt.`);
+    if (!breite) return;        // Die Breite meldet der ResizeObserver, noch vor dem ersten Bild.
+    const zs = zeiten(), n = zs.length, L = 34, R = 10;
+    const von = o.von === undefined ? zs[0] : Math.min(o.von, zs[n - 1]), bis = Math.max(o.bis === undefined ? zs[n - 1] : o.bis, von + 1);
+    const breit = breite - L - R, x = (z) => L + (z - von) / (bis - von) * breit;
+    const svg = s("svg", { width: breite, height: a.gesamt, "aria-hidden": "true", focusable: "false" });
+    const g = { s, x, von, bis, links: L, rechts: breite - R, oben: a.felder[0].oben, unten: a.plotUnten, ersteUnten: a.felder[0].unten,
+      zeitAus: (px) => Math.min(Math.max(von + (px - L) / breit * (bis - von), von), bis), ebene: s("g", {}), schmal: schmal() };
+    const clip = `grafik-${nr}`, defs = s("defs", {}), cp = s("clipPath", { id: clip });
+    cp.append(s("rect", { x: L - 2, y: 0, width: breit + 4, height: a.gesamt })); defs.append(cp); svg.append(defs);
+
+    // Phasenband mit Namen, wo sie hineinpassen
+    const band = s("g", { "clip-path": `url(#${clip})` });
+    for (const p of phasenAbschnitte(zs, d.phase)) {
+      const x0 = Math.max(x(p.von), L), x1 = Math.min(x(p.bis), breite - R), w = x1 - x0;
+      if (w <= 0) continue;
+      const name = PHASE_FARBE[p.phase] || "--standby";
+      band.append(s("rect", { x: x0, y: 0, width: Math.max(w - 1, 1), height: 20, rx: w > 8 ? 3 : 0, style: `fill:var(${name})` }));
+      if (w > 24 && textBreite(p.phase, "600 11px system-ui, sans-serif") + 8 <= w) band.append(s("text", { x: x0 + (w - 1) / 2, y: 14, "text-anchor": "middle", class: "phase-text", fill: schriftAuf(farbe(name)) }, p.phase));
+    }
+    if (a.tuer) for (let i = 0; i < n; i++) if (d.tuer[i] === 1 && d.tuer[i - 1] !== 1) {
+      let j = i; while (j + 1 < n && d.tuer[j + 1] === 1) j++;
+      band.append(s("rect", { x: x(zs[i]), y: 23, width: Math.max(x(zs[Math.min(j + 1, n - 1)]) - x(zs[i]), 2), height: 5, style: "fill:var(--tuer)" }));
+    }
+    svg.append(band);
+
+    // Zeitachse
+    const zeitTexte = [], marken = zeitMarken(von, bis, Math.max(2, Math.floor(breit / 62)));
+    for (const z of marken) {
+      const xm = x(z);
+      for (const f of a.felder) svg.append(s("line", { x1: xm, x2: xm, y1: f.oben, y2: f.unten, class: "gitter" }));
+      if (xm > L + 12 && xm < breite - 16) { const el = s("text", { x: xm, y: a.plotUnten + 18, "text-anchor": "middle" }, uhrKurz(z)); zeitTexte.push({ xm, el }); svg.append(el); }
+    }
+
+    const linien = s("g", { "clip-path": `url(#${clip})` }), punkte = [];
+    for (const f of a.felder) {
+      const werte = f.reihen.flatMap((r) => reihenWerte(d, r.k));
+      const sk = f.fest || achseRund(Math.min(0, ...werte), Math.max(f.spanne, ...werte), f.marken);
+      const y = (v) => f.unten - (v - sk.von) / (sk.bis - sk.von) * (f.unten - f.oben);
+      svg.append(s("text", { x: L, y: f.oben - 8, class: "feld-titel" }, `${f.titel(f.reihen)} in ${f.einheit}`));
+      for (let v = sk.von; v <= sk.bis + sk.schritt / 2; v += sk.schritt) {
+        svg.append(s("line", { x1: L, x2: breite - R, y1: y(v), y2: y(v), class: Math.abs(v) < sk.schritt / 1e6 ? "gitter null" : "gitter" }));
+        svg.append(s("text", { x: L - 7, y: y(v) + 4, "text-anchor": "end" }, zahl(Math.abs(v) < 1e-9 ? 0 : v, sk.schritt >= 1 ? 0 : 1)));
+      }
+      for (const r of [...f.reihen].reverse()) {
+        const teile = [];       // Abschnitte ohne Lücke
+        let teil = null;
+        d[r.k].forEach((v, i) => {
+          if (v === null || v === undefined) { teil = null; return; }
+          const px = x(zs[i]).toFixed(1), py = y(v).toFixed(1);
+          if (!teil) { teil = { x0: px, x1: px, p: `M${px} ${py}h0` }; teile.push(teil); }
+          else { teil.p += r.stufe ? `H${px}V${py}` : `L${px} ${py}`; teil.x1 = px; }
+        });
+        const farbeR = `var(${r.farbe})`;
+        if (r.flaeche) linien.append(s("path", { d: teile.map((t) => `${t.p}L${t.x1} ${y(Math.max(sk.von, 0)).toFixed(1)}H${t.x0}Z`).join(""), style: `fill:${farbeR}`, class: "wertflaeche" }));
+        const p = { d: teile.map((t) => t.p).join(""), class: "wertlinie", "stroke-width": r.breite, style: `stroke:${farbeR}` };
+        if (r.strich) { p["stroke-dasharray"] = r.strich; p["stroke-linecap"] = "butt"; }
+        linien.append(s("path", p));
+        punkte.push({ r, y, el: s("circle", { r: r.zu ? 3.5 : 4.5, class: "wertpunkt", style: `fill:${farbeR}` }) });
+      }
+    }
+    // Ereignisse: dünne Striche, die Schrift entfällt, wo zwei sich überdecken würden
+    let letzteMarke = -99;
+    const schrift = s("g", {});      // über den Punkten, sonst durchkreuzen deren Striche den Text
+    for (const m of [...(o.marker || [])].sort((p, q) => p.zeit - q.zeit)) {
+      if (m.zeit < von || m.zeit > bis) continue;
+      const xm = x(m.zeit), y0 = a.felder[0].unten - 6, e = s("g", {});
+      e.append(s("line", { x1: xm, x2: xm, y1: a.felder[0].oben, y2: a.plotUnten, class: "ereignis" }));
+      if (m.text && xm - letzteMarke >= 13) { letzteMarke = xm; schrift.append(s("text", { x: xm, y: y0, dy: xm > breite - R - 14 ? -4 : 10, transform: `rotate(-90 ${xm.toFixed(1)} ${y0})`, class: "marke-text" }, m.text)); }
+      if (m.titel) e.append(s("title", {}, m.titel));
+      svg.append(e);
+    }
+    svg.append(linien);
+    const linie = s("line", { x1: 0, x2: 0, y1: 20, y2: a.plotUnten, class: "faden" }), fahnenText = s("text", { y: a.plotUnten + 18, "text-anchor": "middle" });
+    const fahne = s("g", { class: "fahne" }), faden = s("g", { visibility: "hidden" });
+    fahne.append(s("rect", { x: -23, y: a.plotUnten + 4, width: 46, height: 20, rx: 4 }), fahnenText);
+    faden.append(linie, fahne);
+    svg.append(faden, ...punkte.map((p) => p.el), g.ebene);
+    if (o.zusatz) o.zusatz(g);
+    svg.append(schrift);
+    bild = { ...g, g, zeitTexte, punkte, faden, linie, fahne, fahnenText };
+    buehne.replaceChildren(svg);
+    zeigen();
+    if (document.activeElement !== buehne) ansagen();      // Nachführen soll den Screenreader nicht sprechen lassen.
+  };
+
+  // ---- Finger und Maus ----
+  // Ein Finger beginnt unentschieden. Waagerecht wischen oder ruhig halten führt das Fadenkreuz, dann ist das Scrollen
+  // gesperrt. Senkrecht wischen gehört der Seite: Der Browser bricht mit pointercancel ab, und es war nichts zu sehen.
+  const lokal = (clientX) => clientX - finger.links;
+  const zeitAm = (clientX) => { const r = finger ? finger.links : buehne.getBoundingClientRect().left; return bild.zeitAus(clientX - r); };
+  const griffZeit = () => bild.zeitAus(lokal(zeigerX) + finger.versatz);
+  const schritt = () => {
+    takt = 0;
+    if (!bild) return;
+    if (finger && finger.griff) { const z = griffZeit(); finger.griff.ziehen(z); waehlen(z); }
+    else waehlen(zeitAm(zeigerX));
+  };
+  const planen = (clientX) => { zeigerX = clientX; if (!takt) takt = requestAnimationFrame(schritt); };
+  const fuehren = () => { if (!finger || finger.fuehrt) return; finger.fuehrt = true; clearTimeout(uhrHalten); planen(zeigerX); };
+  const entscheiden = (cx, cy) => {
+    if (!finger || finger.fuehrt || finger.senkrecht) return;
+    const dx = Math.abs(cx - finger.sx), dy = Math.abs(cy - finger.sy);
+    if (Math.max(dx, dy) < 4) return;
+    if (finger.maus || dx > dy) fuehren(); else { finger.senkrecht = true; clearTimeout(uhrHalten); }
+  };
+  const beenden = () => {
+    clearTimeout(uhrHalten); if (takt) { cancelAnimationFrame(takt); takt = 0; }
+    finger = null;
+    if (wartend) { const w = wartend; wartend = null; setzen(...w); }
+  };
+  const abbrechen = () => {
+    if (!finger) return;
+    const { griff, fuehrt } = finger;
+    if (griff && fuehrt) griff.abbruch();
+    beenden(); loslassen();
+  };
+  buehne.addEventListener("pointerdown", (e) => {
+    if (finger || !bild || (e.pointerType === "mouse" && e.button !== 0)) return;
+    clearTimeout(uhrNachlauf);
+    const r = buehne.getBoundingClientRect(), maus = e.pointerType === "mouse";
+    finger = { id: e.pointerId, maus, sx: e.clientX, sy: e.clientY, links: r.left, beginn: e.timeStamp, fuehrt: false, senkrecht: false, griff: null, versatz: 0 };
+    zeigerX = e.clientX;
+    finger.griff = o.griff ? o.griff(bild.g, e.clientX - r.left, e.clientY - r.top, e.target, !maus) : null;
+    if (finger.griff) finger.versatz = bild.x(finger.griff.zeit) - lokal(e.clientX);
+    try { buehne.setPointerCapture(e.pointerId); } catch (_) { /* ohne Capture geht es auch */ }
+    if (!maus) uhrHalten = setTimeout(fuehren, GRAFIK_HALTEN_MS);
+  });
+  buehne.addEventListener("pointermove", (e) => {
+    if (!bild) return;
+    if (!finger) { if (e.pointerType === "mouse") planen(e.clientX); return; }
+    if (e.pointerId !== finger.id) return;
+    zeigerX = e.clientX;
+    entscheiden(e.clientX, e.clientY);
+    if (finger.fuehrt || (finger.maus && !finger.griff)) planen(e.clientX);
+  });
+  buehne.addEventListener("pointerup", (e) => {
+    if (!finger || e.pointerId !== finger.id) return;
+    const f = finger, z = f.griff ? griffZeit() : zeitAm(e.clientX), kurz = !f.fuehrt && !f.senkrecht;
+    const finden = o.tipp && !f.griff && kurz;
+    if (f.fuehrt && !f.griff) waehlen(z);
+    beenden();
+    if (f.griff) { loslassen(); if (f.fuehrt) f.griff.fertig(z); else if (kurz) f.griff.antippen(); return; }
+    if (finden) { o.tipp(z); return; }
+    if (f.maus) return;
+    if (kurz) waehlen(z);
+    if (wahl !== null) uhrNachlauf = setTimeout(loslassen, GRAFIK_NACHLAUF_MS);
+  });
+  for (const art of ["pointercancel", "lostpointercapture"]) buehne.addEventListener(art, (e) => { if (finger && e.pointerId === finger.id) abbrechen(); });
+  buehne.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && !finger) { if (takt) { cancelAnimationFrame(takt); takt = 0; } loslassen(); } });
+  // touch-action allein reicht in WebKit nicht: Ein waagerecht begonnenes Wischen darf nicht mehr ins Scrollen kippen.
+  buehne.addEventListener("touchmove", (e) => {
+    if (!finger || e.touches.length !== 1) return;
+    entscheiden(e.touches[0].clientX, e.touches[0].clientY);
+    if (finger.fuehrt && e.cancelable) e.preventDefault();
+  }, { passive: false });
+  for (const art of ["selectstart", "dragstart"]) rahmen.addEventListener(art, (e) => e.preventDefault());
+  // Langes Drücken öffnet am Handy kein Menü, die rechte Maustaste schon.
+  buehne.addEventListener("contextmenu", (e) => { if (finger && !finger.maus || e.pointerType === "touch") e.preventDefault(); });
+
+  // ---- Tastatur ----
+  buehne.addEventListener("keydown", (e) => {
+    if (!bild || e.ctrlKey || e.metaKey || e.altKey) return;
+    const n = zeiten().length, i = index(), weit = Math.max(1, Math.round(n / 12));
+    const ziel = { ArrowLeft: i - (e.shiftKey ? weit : 1), ArrowRight: i + (e.shiftKey ? weit : 1), PageDown: i - weit, PageUp: i + weit, Home: 0, End: n - 1 }[e.key];
+    if (e.key === "Escape") { if (wahl === null) return; loslassen(); }
+    else if (e.key === "Enter" && o.tipp && wahl !== null) { const z = zeiten()[i]; o.tipp(z); }
+    else if (ziel !== undefined) { clearTimeout(uhrNachlauf); waehlen(zeiten()[Math.min(Math.max(ziel, 0), n - 1)]); }
+    else return;
+    e.preventDefault();
+  });
+  buehne.addEventListener("blur", () => { if (!finger) loslassen(); });
+
+  // Neue Daten warten, solange ein Finger führt. Eine Auswahl bleibt auf ihrer Uhrzeit.
+  function setzen(neu, opt) {
+    if (finger) { wartend = [neu, opt]; return; }
+    d = neu || {}; if (opt) o = opt;
+    zeichnen();
+  }
+  rahmen.setzen = setzen;
+  rahmen.neuZeichnen = () => setzen(d);
+  rahmen.melden = (text) => { rahmen.classList.add("ohne-daten"); hinweis.textContent = text; bild = null; };
+  grafikOffen = rahmen;
+  new ResizeObserver(() => {
+    const b = Math.floor(buehne.parentElement.clientWidth);
+    // Die Ablesung bleibt beim Scrollen stehen, am Handy unter der mitlaufenden Navigation.
+    const navi = document.querySelector(".navi");
+    rahmen.style.setProperty("--ablese-oben", `${navi && innerWidth <= 720 ? navi.offsetHeight : 0}px`);
+    if (b > 0 && b !== breite) { breite = b; if (finger) abbrechen(); if (!rahmen.classList.contains("ohne-daten")) zeichnen(); }
+  }).observe(rahmen);
+  zeichnen();
+  return rahmen;
+}
+// Schalter für die Linien, zugleich Legende. Reihen ohne Daten kommen gar nicht vor.
+const reihenSchalter = (reihen, istAn, umschalten) => reihen.map((r) => h("button", { type: "button", stil: `--c:var(${r.farbe})`, "data-k": r.k, "aria-pressed": String(istAn(r)),
+  title: "Ein- oder ausblenden", onclick: () => umschalten(r) }, h("i", { klasse: r.strich ? "gestrichelt" : "" }), r.name));
+
+// ---- Verlauf: Seite ----------------------------------------------------
+const VERLAUF_STUNDEN = [1, 3, 6, 12];      // Der Server liefert höchstens 12 h (MAX_STUNDEN in web.py).
+let stunden = 3;
+const VERLAUF_AUS_KEY = "kamin.verlauf.aus";
+function verlaufAusLesen() {
+  try { const w = JSON.parse(localStorage.getItem(VERLAUF_AUS_KEY)); if (Array.isArray(w)) return new Set(w); } catch (_) { /* Speicher gesperrt */ }
+  return new Set(["twt"]);
+}
+function verlaufAusMerken() { try { localStorage.setItem(VERLAUF_AUS_KEY, JSON.stringify([...verlaufAus])); } catch (_) { /* Speicher gesperrt */ } }
+const verlaufAus = verlaufAusLesen();
+function verlaufBezug(z, istLetzter) {
+  const alter = Math.max(0, Date.now() / 1000 - z);
+  return istLetzter && alter < 90 ? "jetzt" : `vor ${dauer(alter)}`;
+}
+// Lädt den offenen Verlauf neu, damit das Zeitfenster mitläuft; gesetzt von verlaufZeichnen.
+let verlaufNachfuehren = null;
+const VERLAUF_TAKT_MS = 10000;
+async function verlaufZeichnen() {
+  let daten = null, anfrage = 0;
+  const legende = h("div", { klasse: "legende", role: "group", "aria-label": "Linien ein- und ausblenden" });
+  const zeitwahl = h("div", { klasse: "zeitwahl", role: "group", "aria-label": "Zeitraum" }, VERLAUF_STUNDEN.map((n) => h("button", { type: "button", "data-n": n, "aria-label": n === 1 ? "1 Stunde" : `${n} Stunden`,
+    onclick: () => { if (stunden === n && daten) return; stunden = n; zeitMarkieren(); laden(); } }, `${n} h`)));
+  const zeitMarkieren = () => zeitwahl.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.n === stunden)));
+  const optionen = () => {
+    const zs = daten.zeit || [], letzte = zs[zs.length - 1], jetzt = Date.now() / 1000, spanne = daten.stunden * 3600;
+    // Immer der ganze gewählte Zeitraum bis jetzt. Geht die Uhr des Geräts falsch, zählt der letzte Messwert.
+    const bis = letzte === undefined || (jetzt > letzte && jetzt - letzte < spanne) ? jetzt : letzte;
+    return { reihen: REIHEN.filter((r) => !verlaufAus.has(r.k)), von: bis - spanne, bis, bezug: verlaufBezug,
+      leer: `In ${daten.stunden === 1 ? "der letzten Stunde" : `den letzten ${daten.stunden} Stunden`} gibt es keine Messwerte.` };
+  };
+  const bild = h("div", { klasse: "verlauf-laden leise" }, "Wird geladen …");
+  const karte = h("div", { klasse: "karte verlauf-karte" }, bild, legende);
+  let kurve = null;
+  const zeichnen = () => {
+    if (kurve) kurve.setzen(daten, optionen());
+    else { kurve = grafik(daten, optionen()); bild.replaceWith(kurve); }
+    const da = REIHEN.filter((r) => reiheDa(daten, r)), alt = [...legende.children];
+    // Dieselben Schalter weiterverwenden: Das Nachführen darf weder Fokus noch Antippen stören.
+    if (alt.length === da.length && alt.every((b, i) => b.dataset.k === da[i].k)) alt.forEach((b) => b.setAttribute("aria-pressed", String(!verlaufAus.has(b.dataset.k))));
+    else legende.replaceChildren(...reihenSchalter(da, (r) => !verlaufAus.has(r.k), (r) => { if (verlaufAus.has(r.k)) verlaufAus.delete(r.k); else verlaufAus.add(r.k); verlaufAusMerken(); zeichnen(); }));
+  };
+  // still = Nachführen im Hintergrund: Bei einem Fehler bleibt die alte Grafik stehen.
+  const laden = async (still = false) => {
+    const nr = ++anfrage, n = stunden;
+    if (!still) karte.classList.add("laedt");
+    try {
+      const neu = await api(`api/verlauf?stunden=${n}`);
+      if (nr !== anfrage || !karte.isConnected) return;
+      daten = { ...neu, stunden: n }; zeichnen();
+    } catch (f) {
+      if (still || nr !== anfrage) return;
+      daten = null;
+      if (kurve) kurve.melden(f.message); else bild.textContent = f.message;
+    }
+    if (nr === anfrage) karte.classList.remove("laedt");
+  };
+  verlaufNachfuehren = () => laden(true);
+  zeitMarkieren();
+  zeige(h("div", { klasse: "kopf verlauf-kopf" }, h("h1", {}, "Verlauf"), zeitwahl), karte);
+  laden();
+}

@@ -4,7 +4,7 @@ import pytest
 
 import dataclasses
 
-from anbindung.eingaenge import Eingaenge, als_zahl
+from anbindung.eingaenge import Eingaenge, Entitaeten, als_zahl, eigener_abgasfuehler
 from testdaten import ENTITAETEN
 from fake_ha import zustand
 from kern.typen import BEDIENUNG, TICK, TUER, WARTUNG_AN, WARTUNG_AUS, Parameter
@@ -286,3 +286,15 @@ def test_abgas_fehler_rolle_geht_als_defekt_in_den_kern():
     assert eingaenge.eingaben(JETZT, TICK).fuehler_defekt is True
     ereignis(eingaenge, fehler, "unavailable")
     assert eingaenge.eingaben(JETZT, TICK).fuehler_defekt is False
+
+
+@pytest.mark.parametrize("abgas, can, eigen", [
+    ("sensor.ofen_abgastemperatur", None, True),
+    ("sensor.ofen_abgastemperatur", "sensor.leda_luc_can_frame_alter", True),
+    ("sensor.leda_luc_exhaust_temperature", None, False),
+    ("sensor.ESPHome_LUC", None, False),
+    ("sensor.abgas", "sensor.abgas_alter", False),      # meldet sein Alter selbst: dieses zählt
+    (None, None, False),
+])
+def test_eigener_abgasfuehler_am_namen(abgas, can, eigen):
+    assert eigener_abgasfuehler(Entitaeten(abgas=abgas, can_alter=can, druck="sensor.leda_luc_x")) is eigen

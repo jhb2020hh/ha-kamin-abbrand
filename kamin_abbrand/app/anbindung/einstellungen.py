@@ -88,13 +88,13 @@ ROLLEN: tuple[Rolle, ...] = (
           ("sensor",)),
     Rolle("t_aussen", "Außentemperatur", "Vergleicht Tage mit und ohne Feuer bei gleichem Wetter.",
           ("sensor",), einheit="°C", fahrenheit=True),
-    Rolle("druck", "Kaminzug", "Differenzdruck am Schornstein, in Pa, Zug positiv. Nur zur Anzeige. Beim Abgasfühler „LEDA LUC“ zählt er zugleich als Lebenszeichen.",
+    Rolle("druck", "Kaminzug", "Differenzdruck am Schornstein, in Pa, Zug positiv. Nur zur Anzeige, die Regelung braucht ihn nicht. Leer lassen, wenn es keinen Sensor gibt. Nur wenn auch die Abgastemperatur vom LEDA LUC kommt, zählt er zusätzlich als Lebenszeichen.",
           ("sensor",)),
     Rolle("lueftung", "Lüftung frei", "Freigabe der Lüftung, zum Beispiel vom Unterdruckwächter. Wird nur angezeigt.",
           ("binary_sensor",)),
-    Rolle("can_alter", "Alter des Fühlersignals", "Sekunden seit dem letzten Datenpaket vom Fühler.",
+    Rolle("can_alter", "Alter des Fühlersignals", "Sekunden seit dem letzten Datenpaket vom Abgasfühler. Nur für Fühler, die das melden, etwa der LEDA LUC.",
           ("sensor",), einheit="s"),
-    Rolle("klappe_ist", "Klappe Iststellung", "Rückmeldung, wie weit die Klappe wirklich offen ist. Im Betrieb meldet eine Abweichung eine Störung.",
+    Rolle("klappe_ist", "Klappe Iststellung", "Rückmeldung, wie weit die Klappe wirklich offen ist. Folgt die Klappe nicht, meldet sich die App.",
           (*_STELLGLIED, "sensor")),
     Rolle("wartung", "Wartung", "Schalter für den Wartungsbetrieb.", ("input_boolean", "switch")),
     Rolle("handbetrieb", "Handbetrieb", "Schalter, mit dem die Klappe von Hand gestellt wird.",
@@ -105,10 +105,10 @@ ROLLEN: tuple[Rolle, ...] = (
     Rolle("t_wt_anstieg", "Anstieg Wärmetauscher", "Leer lassen: Die App rechnet ihn selbst.",
           ("sensor",), ERWEITERT),
     Rolle("konkurrierende_automation", "Konkurrierende Automation",
-          "Automation, die die Klappe sonst steuert. Die App schaltet sie beim Wechsel auf Betrieb aus "
-          "und lässt sie danach aus.",
+          "Nur nötig, wenn in Home Assistant noch eine eigene Automation die Klappe stellt. Die App schaltet sie "
+          "aus, sobald du die Regelung einschaltest, und lässt sie danach aus.",
           ("automation",)),
-    Rolle("ausgang_klappe", "Klappe Soll", "Hierhin schreibt die App im Betrieb die Klappenstellung.",
+    Rolle("ausgang_klappe", "Klappe Soll", "Hierhin schreibt die App die Klappenstellung, wenn die Regelung eingeschaltet ist.",
           _STELLGLIED, EMPFOHLEN, AUSGANG),
     Rolle("ausgang_heartbeat", "Watchdog", "Lebenszeichen, damit die Klappe bei einem Ausfall öffnet.",
           ("number",), OPTIONAL, AUSGANG),
@@ -226,8 +226,9 @@ PARAMETER_THEMEN: tuple[tuple[str, tuple[Feld, ...]], ...] = (
         _f("klappe_uebertemperatur", "Klappe bei Übertemperatur", "Stellung, solange die Temperatur zu hoch ist.", 0, 100, 5, "%"),
         _f("t_wasser_max", "Wasser höchstens", "Darüber drosselt die App, um das Wasser zu schützen.", 60, 100, 1, "°C"),
         _f("klappe_wasser", "Klappe bei heißem Wasser", "Stellung, solange das Wasser zu heiß ist.", 0, 100, 5, "%"),
-        _f("fuehler_art", "Abgasfühler", "LEDA LUC: meldet nur Änderungen, Druck und CAN-Alter überbrücken einen stehenden Wert. "
-           "Eigener Fühler: meldet regelmäßig, nur sein eigenes Alter zählt.", 1, 2, 1, "", auswahl=FUEHLER_AUSWAHL),
+        _f("fuehler_art", "Abgasfühler", "Eigener Fühler: meldet regelmäßig, nur sein eigenes Alter zählt. "
+           "LEDA LUC: meldet nur Änderungen, Druck und CAN-Alter überbrücken einen stehenden Wert. "
+           "Ohne eigene Wahl erkennt die App den LUC am Namen des Abgasfühlers.", 1, 2, 1, "", auswahl=FUEHLER_AUSWAHL),
         _f("fuehler_timeout", "Fühler gilt ohne Feuer als stumm nach", "So lange darf der Messwert ohne Meldung bleiben, solange kein Feuer brennt.", 60, 3600, 30, "s"),
         _f("fuehler_timeout_feuer", "Fühler gilt bei Feuer als stumm nach", "Bei Feuer (Anheizen, Abbrand, Ausbrand) schaltet die App danach die Regelung ab und stellt die Klappe auf die Störstellung. Mindestens doppelt so lang wie die längste Meldepause des Fühlers: Sendet er bei kleinen Änderungen nur alle 60 s, also 120 s.", 15, 600, 5, "s"),
         _f("fuehler_ausfall", "Störung bei ausgefallenem Fühler nach", "So lange darf der Abgasfühler in Home Assistant „nicht verfügbar“ sein. 180 s überbrückt die App immer.", 10, 300, 5, "s"),

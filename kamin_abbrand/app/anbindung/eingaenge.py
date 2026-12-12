@@ -45,6 +45,15 @@ class Entitaeten:
     abgas_fehler: Optional[str] = None
 
 
+def eigener_abgasfuehler(ent: Entitaeten) -> bool:
+    """Für den Fall, dass unter Parameter nichts gewählt ist: Gehört der Abgasfühler nicht zum LEDA LUC?
+
+    Dann sagen Druck und CAN-Alter des LUC nichts über ihn und dürfen einen toten Fühler nicht verdecken."""
+    if not ent.abgas or "luc" in ent.abgas.lower():
+        return False
+    return not ent.can_alter or "luc" in ent.can_alter.lower()
+
+
 @dataclass
 class Eintrag:
     zustand: str

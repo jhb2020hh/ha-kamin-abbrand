@@ -22,7 +22,7 @@ ZUSTAND = {
     "wasser_status": "warnung", "amortisation_prozent": 12.5, "amortisation_netto": 300.5, "waehrung": "€",
     "leistung": "Normal", "klappe_manuell": 100, "kp": 0.5, "tn": 7, "kd": 0, "version": "0.2.0",
 }
-BEOBACHTUNG = "Beobachtungsbetrieb: wird von der Automation gesteuert"
+BEOBACHTUNG = "Die Regelung ist aus. Einschalten in der App unter Service."
 
 
 async def einrichten(hass, aioclient_mock):
@@ -66,7 +66,7 @@ async def test_alle_entitaeten_erscheinen(hass, aioclient_mock):
     for e in entitaeten:
         nach_art.setdefault(e.domain, []).append(e)
     assert {k: len(v) for k, v in nach_art.items()} == {
-        "sensor": 16, "binary_sensor": 7, "switch": 3, "select": 1, "number": 5, "button": 3}
+        "sensor": 16, "binary_sensor": 7, "switch": 3, "select": 2, "number": 5, "button": 4}
     assert hass.states.get("sensor.kamin_abbrand_abgastemperatur").state == "221.0"
     assert hass.states.get("sensor.kamin_abbrand_phase").state == "Abbrand"
     assert hass.states.get("select.kamin_abbrand_leistung").state == "Normal"
@@ -88,7 +88,7 @@ async def test_alle_entitaeten_erscheinen(hass, aioclient_mock):
 async def test_beobachtungsbetrieb_lehnt_ab(hass, aioclient_mock, domain, dienst, ziel, daten):
     await einrichten(hass, aioclient_mock)
     aioclient_mock.post(f"{URL}/befehl", status=409, json={"fehler": BEOBACHTUNG})
-    with pytest.raises(HomeAssistantError, match="Beobachtungsbetrieb"):
+    with pytest.raises(HomeAssistantError, match="Regelung ist aus"):
         await hass.services.async_call(domain, dienst, {"entity_id": ziel, **daten}, blocking=True)
 
 

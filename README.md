@@ -31,11 +31,11 @@ Die Bilder zeigen eine Beispielanlage mit erfundenen Messwerten.
 
 Ein rundes 1,5"-AMOLED mit Drehring ([VIEWE UEDX46460015-MD50E](https://www.aliexpress.com/item/1005008363683358.html), ESP32-S3) ersetzt das Bedienteil an der Wand. Die Firmware ist eine ESPHome-Konfiguration mit LVGL, die ihre Werte aus Home Assistant liest. Weitere Seiten für Heizung, Licht oder andere Themen lassen sich nach demselben Muster ergänzen. Ein Einbrennschutz schaltet das Display ab, wenn niemand es braucht. Die Bilder sind Wireframes; auf der Hardware ist die Konfiguration noch nicht getestet. Mehr dazu unter [drehknopf/](drehknopf/).
 
-## Lauschen und Betrieb
+## Regelung ein- und ausschalten
 
-**Die App startet im Modus Lauschen und schaltet dann nichts.** Sie liest Messwerte, rechnet mit und schreibt eigene Sensoren `sensor.kamin_app_*`. Nachrichten sendet sie nur an Geräte, die du ausgewählt hast.
+**Nach der Installation ist die Regelung aus, die App schaltet dann nichts.** Sie liest Messwerte, rechnet mit und schreibt eigene Sensoren `sensor.kamin_app_*`. Nachrichten sendet sie nur an Geräte, die du ausgewählt hast.
 
-Im Modus **Betrieb** steuert die App die Zuluftklappe. Einschalten lässt er sich erst, wenn alle Bedingungen erfüllt sind und du die Sicherheitshinweise bestätigt hast.
+Mit eingeschalteter Regelung steuert die App die Zuluftklappe. Einschalten lässt sie sich auf der Seite „Service“, und erst, wenn alle Bedingungen erfüllt sind und du die Sicherheitshinweise bestätigt hast.
 
 **Warnung: Eine falsch gestellte Zuluftklappe kann das Feuer ersticken und zu Kohlenmonoxid im Raum führen.** Die App ist experimentell und bisher an einem einzigen wassergeführten Ofen entwickelt, die voreingestellten Reglerwerte passen zu anderen Öfen möglicherweise nicht. Kläre den Betrieb mit Hersteller und Schornsteinfeger, betreibe einen CO-Melder und fahre den ersten Abbrand unter Aufsicht. Die Pumpe eines wassergeführten Ofens schaltet die App nie.
 
@@ -44,7 +44,7 @@ Im Modus **Betrieb** steuert die App die Zuluftklappe. Einschalten lässt er sic
 - Home Assistant OS oder Supervised (die App läuft als Container unter dem Supervisor)
 - ein Sensor in Home Assistant, der die Abgastemperatur des Ofens in °C liefert
 - optional: Türkontakt, Wasserfühler, Pufferspeicher, Kaminzug, Wärmemengenzähler, Zähler der bisherigen Heizung
-- für den Betrieb: ein ansteuerbarer Klappenantrieb, möglichst mit Watchdog
+- für die Regelung: ein ansteuerbarer Klappenantrieb, möglichst mit Watchdog
 
 ## Installation
 
@@ -82,7 +82,7 @@ Genauso wertvoll und ganz ohne Geld:
 | | |
 | --- | --- |
 | ⭐ **Stern vergeben** | Ein Stern oben rechts hilft anderen Ofenbesitzern, das Projekt zu finden. |
-| 🔥 **Vom eigenen Ofen berichten** | Die Reglerwerte stammen von einem einzigen Ofen. Schreib in einem [Issue](https://github.com/jhb2020hh/ha-kamin-abbrand/issues), welcher Ofen bei dir läuft und wie die App im Modus Lauschen rechnet. |
+| 🔥 **Vom eigenen Ofen berichten** | Die Reglerwerte stammen von einem einzigen Ofen. Schreib in einem [Issue](https://github.com/jhb2020hh/ha-kamin-abbrand/issues), welcher Ofen bei dir läuft und wie die App bei ausgeschalteter Regelung rechnet. |
 | 🐞 **Fehler melden** | Passt eine Phase nicht oder fehlt dir etwas, dann [öffne ein Issue](https://github.com/jhb2020hh/ha-kamin-abbrand/issues/new), am besten mit einem Bild vom Verlauf. |
 
 ## Lizenz

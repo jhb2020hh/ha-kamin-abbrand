@@ -229,8 +229,8 @@ def test_start_nur_im_betrieb_und_bei_kaltem_ofen(tmp_path):
             zeit = [time.time()]
             s = betrieb_speicher(tmp_path, modus="lauschen")
             async with einmess_app(ha, tmp_path, zeit, speicher=s, zustand="Abbrand") as app:
-                assert app.einmessen_hindernis().startswith("Nur im Betrieb möglich")
-                with pytest.raises(EinstellungsFehler, match="Nur im Betrieb"):
+                assert app.einmessen_hindernis().startswith("Nur bei eingeschalteter Regelung")
+                with pytest.raises(EinstellungsFehler, match="Nur bei eingeschalteter"):
                     await app.einmessen_starten(2, False, "")
                 assert app.einmessung is None and app.einmess_ablage.liste() == []
                 await schritt(app, ha, zeit, 200)
@@ -414,10 +414,10 @@ def test_api_ablauf_start_status_abbrechen_und_fehler():
     async def p(ober, _, app, ha, tmp):
         d = await (await ober.get("/api/einmessen")).json()
         assert d == {"laeuft": None, "liste": [], "startbar": False,
-                     "startbar_grund": "Nur im Betrieb möglich. Bitte erst auf Betrieb schalten.",
+                     "startbar_grund": "Nur bei eingeschalteter Regelung möglich. Einschalten unter Service.",
                      "push_geraet": False, "max_zyklen": 5}
         r = await ober.post("/api/einmessen/start", json={"zyklen": 2, "push": False, "notiz": ""})
-        assert r.status == 400 and "Nur im Betrieb" in (await r.json())["fehler"]
+        assert r.status == 400 and "Nur bei eingeschalteter" in (await r.json())["fehler"]
         await bereit_machen(ober, app, ha)
         assert (await einschalten(ober)).status == 200
         await ha.aendern("sensor.a", "25", {"unit_of_measurement": "°C"})

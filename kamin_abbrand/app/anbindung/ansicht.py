@@ -1,31 +1,28 @@
 """Übersetzt den Stand der App in das, was Oberfläche und Integration zeigen."""
 from __future__ import annotations
 
-import json
 import time
-from datetime import date, datetime, timedelta
-from pathlib import Path
+from datetime import datetime
 from typing import Any, Optional
 
 from anbindung.anlagenprofil import AMORTISATION, KOSTEN, fehlende_angaben
 from anbindung.betrieb import offene_punkte
 from anbindung.buchfuehrung import EINSTELLUNGEN, SALDO, VORGABEN
 from anbindung.einstellungen import AUSGANG, HAND_DAUERN_MIN, ROLLEN
+from anbindung.verlauf import (aenderungen_lesen, proben_lesen, regler_proben,  # noqa: F401
+                               regler_zeitraeume, verlauf_lesen)
 from kern import abbrand_dauer, wartung, wirtschaft
 from kern.wirtschaft import leistung_nach_kw
-from kern.autotune import Probe
 from kern.typen import (ABBRAND, ABKUEHLEN, ANHEIZEN, ANHEIZFEHLER, AUSBRAND, BRIKETTS, GLUT, NEU, PARITAET,
                         SIGNAL_FRISCH, SIGNAL_STUMM, STANDBY, STOERUNG, TUER_OFFEN, WARTUNG)
 
-BEOBACHTUNG_TEXT = "Lauschen: Die App steuert die Klappe nicht. Das geht erst im Betrieb."
-HAND_LAUSCHEN_TEXT = ("Handbetrieb der App geht nur im Betrieb. Im Lauschen stellt die Automation die Klappe, "
-                      "dort den Handbetrieb in Home Assistant nutzen.")
-BETRIEB_NUR_HA_TEXT = ("Auch im Betrieb liest die App das nur. Bitte die zugewiesene Entität "
+BEOBACHTUNG_TEXT = "Die Regelung ist aus. Einschalten in der App unter Service."
+HAND_AUS_TEXT = "Der Handbetrieb geht nur, wenn die Regelung der App eingeschaltet ist."
+BETRIEB_NUR_HA_TEXT = ("Das liest die App nur. Bitte die zugewiesene Entität "
                        "in Home Assistant schalten.")
 AUTOTUNE_GESPERRT = "In dieser Version gesperrt: Der Testlauf darf die Klappe nicht bewegen."
-QUITTIEREN_LAUSCHEN_TEXT = ("Im Lauschen quittiert die App nichts: Die Automation in Home Assistant führt die Phase. "
-                            "Eine Störung endet dort, sobald der Fühler wieder Werte liefert, ein Anheizfehler nach 90 min.")
-QUITTIEREN_STOERUNG_TEXT = "Die Regelung ist nach einer Störung aus. Ursache klären, dann den Betrieb wieder einschalten."
+QUITTIEREN_AUS_TEXT = "Die Regelung ist aus, es gibt nichts zu quittieren."
+QUITTIEREN_STOERUNG_TEXT = "Die Regelung ist nach einer Störung aus. Ursache klären, dann die Regelung wieder einschalten."
 
 # Phase: (Stil, blinkt, Satz für den Nutzer, Erklärung hinter dem Info-Knopf)
 ZUSTAENDE: dict[str, tuple[str, bool, str, str]] = {
@@ -49,6 +46,9 @@ ZUSTAENDE: dict[str, tuple[str, bool, str, str]] = {
                "Ohne Messwert kann die Steuerung das Feuer nicht einordnen."),
     WARTUNG: ("wartung", False, "Wartung läuft.", "Die Klappe steht für die Reinigung auf der gewählten Stellung."),
 }
+# Stellt die App die Klappe nicht und ist auch keine Automation eingeschaltet, gilt kein Satz über die Klappe.
+SATZ_REGELUNG_AUS = {TUER_OFFEN: "Die Tür ist offen.", ABBRAND: "Das Feuer brennt gut."}
+INFO_REGELUNG_AUS = "Die Regelung der App ist aus. Die Phase ist berechnet, die Klappe stellt die App dabei nicht."
 PHASENBAND = (STANDBY, ANHEIZEN, ABBRAND, AUSBRAND, GLUT, ABKUEHLEN)
 NACHLEGEN_TEXT = "Glutphase: Jetzt kannst du nachlegen."
 NACHLEGEN_TEXT_BRIKETTS = "Glutphase: Jetzt kannst du nachlegen, höchstens 2,12 kg (etwa 4 Briketts) quer auf die Glut."
@@ -131,6 +131,12 @@ def wasser_zeigen(app: Any) -> Optional[dict]:
     }
 
 
+def automation_zeigen(app: Any) -> Optional[dict]:
+    """Die zugewiesene eigene Automation. `an` ist None, solange ihr Zustand nicht lesbar ist."""
+    eid = _rolle(app, "konkurrierende_automation")
+    return {"id": eid, "an": {"on": True, "off": False}.get(app.eingaenge.wert(eid))} if eid else None
+
+
 def betrieb_zeigen(app: Any, jetzt: float) -> dict:
     """Die Oberfläche zeigt nur an, ob etwas erlaubt ist, entschieden wird auf dem Server."""
     s = app.speicher
@@ -144,6 +150,8 @@ def betrieb_zeigen(app: Any, jetzt: float) -> dict:
         "ohne_watchdog_bestaetigt": s.ohne_watchdog_bestaetigt,
         "stoerung": app.ausgaenge.stoerung if app.haelt_klappe else None,
         "anlaufschutz": app.anlaufschutz,
+        "motorisiert": bool(s.anlagenprofil.klappe_motorisiert),
+        "automation": automation_zeigen(app),
         "stoerstellung": None if app.stoerung is None else dict(app.stoerung, klappe=app.stoerstellung()),
     }
 
@@ -221,7 +229,7 @@ def hand_zeigen(app, jetzt: float) -> dict:
         "dauern_min": list(HAND_DAUERN_MIN),
         "klappe": float(sp.parameter_neu.get("klappe_manuell", app.parameter_neu.klappe_manuell)),
         "moeglich": app.im_betrieb,
-        "grund": None if app.im_betrieb else HAND_LAUSCHEN_TEXT,
+        "grund": None if app.im_betrieb else HAND_AUS_TEXT,
         "motorisiert": bool(sp.anlagenprofil.klappe_motorisiert),
     }
 
@@ -234,6 +242,9 @@ def status(app: Any, jetzt: Optional[float] = None) -> dict:
     p = ein.parameter
     phase = z.phase if z else None
     stil, blinkt, satz, info = ZUSTAENDE.get(phase, ("standby", False, "Warte auf Daten aus Home Assistant.", ""))
+    automation = automation_zeigen(app)
+    if phase and not app.haelt_klappe and not (automation and automation["an"]):
+        satz, info = SATZ_REGELUNG_AUS.get(phase, satz), INFO_REGELUNG_AUS
     puffer = ein.zahl(_rolle(app, "puffer_unten"))
     nachlegen = phase == GLUT and nachlegen_moeglich(app)
     brennstoff = app.speicher.brennstoff
@@ -263,7 +274,7 @@ def status(app: Any, jetzt: Optional[float] = None) -> dict:
         stil, blinkt = "fehler", True
         satz = (f"Störung: Die Regelung ist aus, die Klappe steht fest auf {app.stoerstellung():.0f} %."
                 if app.stoerung["klappe_steht"] else "Störung: Die Klappe ließ sich nicht stellen. Bitte am Ofen prüfen!")
-        info = f"{app.stoerung['grund']} Ursache klären, dann unten die Regelung wieder einschalten."
+        info = f"{app.stoerung['grund']} Ursache klären, dann auf der Startseite die Regelung wieder einschalten."
     einmessen = app.einmessen_kurz(jetzt) if hasattr(app, "einmessen_kurz") else None
     if einmessen and einmessen["handregelung"] and phase:
         stil, satz = "wartung", (f"Einmessen: Klappe 100 %, du regelst an den Ofenklappen. "
@@ -339,8 +350,8 @@ def _dauer_zeigen(app: Any, jetzt: float, t_glut: float) -> Optional[dict]:
 
 
 def _klappe_folgt_nicht(app: Any) -> bool:
-    """Im Betrieb prüft die App selbst, im Lauschen meldet es die Live-Automation."""
-    if app.im_betrieb:
+    """Hält die App die Klappe, prüft sie selbst. Sonst gilt der Helfer der eigenen Automation, wenn es ihn gibt."""
+    if app.haelt_klappe:
         return bool(app.ausgaenge.stoerung_abweichung)
     return app.eingaenge.wert(f"input_boolean.{app.eingaenge.praefix}_klappe_stoerung") == "on"
 
@@ -350,140 +361,6 @@ def _kurz(stand: Any) -> Optional[dict]:
         return None
     ergebnis = stand[0]
     return {"phase": ergebnis.zustand.phase, "klappe": ergebnis.klappe, "i_anteil": ergebnis.zustand.i_anteil}
-
-
-def _dateien(ordner: Path, von: float, bis: float) -> list[Path]:
-    tag, letzter = date.fromtimestamp(von), date.fromtimestamp(bis)
-    pfade = []
-    while tag <= letzter:
-        pfad = ordner / f"verlauf-{tag.isoformat()}.jsonl"
-        if pfad.exists():
-            pfade.append(pfad)
-        tag += timedelta(days=1)
-    return pfade
-
-
-def _zeilen(ordner: Path, von: float, bis: float):
-    # Der Textvergleich spart das Parsen der Läufe des 5-s-Takts.
-    for pfad in _dateien(ordner, von, bis):
-        try:
-            with open(pfad, encoding="utf-8") as datei:
-                for text in datei:
-                    if '"regelstand": "paritaet"' not in text[:40]:
-                        continue
-                    try:
-                        zeile = json.loads(text)
-                        jetzt = zeile["eingaben"]["jetzt"]
-                    except (ValueError, KeyError, TypeError):
-                        continue
-                    if von <= jetzt <= bis:
-                        yield zeile
-        except OSError:
-            continue
-
-
-def verlauf_lesen(ordner: Path, stunden: float, jetzt: Optional[float] = None, max_punkte: int = 720) -> dict:
-    """Spalten statt Objekte, die Grafik braucht nur Reihen."""
-    jetzt = time.time() if jetzt is None else jetzt
-    zeilen = list(_zeilen(ordner, jetzt - stunden * 3600.0, jetzt))
-    schritt = max(1, len(zeilen) // max_punkte)
-    ergebnis: dict[str, list] = {"zeit": [], "t": [], "ziel": [], "twt": [], "klappe": [], "klappe_ist": [],
-                                 "zug": [], "leistung": [], "pumpe": [], "phase": []}
-    for zeile in zeilen[::schritt]:
-        live = zeile.get("live") or {}
-        lauf = (zeile.get("ergebnis") or {}).get("zustand") or {}
-        anzeige = zeile.get("anzeige") or {}
-        ergebnis["zeit"].append(zeile["eingaben"]["jetzt"])
-        ergebnis["t"].append(zeile["eingaben"].get("t"))
-        ergebnis["ziel"].append(anzeige.get("ziel"))
-        ergebnis["twt"].append(zeile["eingaben"].get("twt_roh"))
-        ergebnis["klappe"].append(live.get("klappe_soll", lauf.get("klappe_soll")))
-        ergebnis["klappe_ist"].append(anzeige.get("klappe_ist"))
-        ergebnis["zug"].append(anzeige.get("druck"))
-        ergebnis["leistung"].append(anzeige.get("leistung_kw"))
-        ergebnis["pumpe"].append(anzeige.get("pumpe"))
-        ergebnis["phase"].append(live.get("phase", lauf.get("phase")))
-    return ergebnis
-
-
-REGLER_FELDER = ("regler_verstaerkung", "regler_nachstellzeit", "regler_vorhaltung")
-
-
-def regler_zeitraeume(ordner: Path, jetzt: float) -> list[tuple[float, float]]:
-    """Zeiträume, in denen die aktuellen Reglerwerte die Klappe geführt haben: Betrieb seit der letzten Änderung.
-
-    Im Lauschen stellt die Automation in HA die Klappe mit ihren eigenen Werten, das zählt nicht."""
-    try:
-        with open(ordner / "aenderungen.jsonl", encoding="utf-8") as datei:
-            zeilen = [json.loads(z) for z in datei if z.strip()]
-    except (OSError, ValueError):
-        return []
-    seit = max((float(z["zeit"]) for z in zeilen if z.get("was") in REGLER_FELDER), default=0.0)
-    raeume: list[tuple[float, float]] = []
-    beginn: Optional[float] = None
-    for z in sorted(zeilen, key=lambda z: float(z.get("zeit", 0))):
-        if z.get("was") != "modus":
-            continue
-        if z.get("neu") == "betrieb":
-            beginn = float(z["zeit"])
-        elif beginn is not None:
-            raeume.append((beginn, float(z["zeit"])))
-            beginn = None
-    if beginn is not None:
-        raeume.append((beginn, jetzt))
-    return [(max(von, seit), bis) for von, bis in raeume if bis > seit]
-
-
-def proben_lesen(ordner: Path, tage: float = 7.0, jetzt: Optional[float] = None) -> list[Probe]:
-    """Nur die Stellung der echten Klappe zeigt, wie der Ofen antwortet, also `live`."""
-    jetzt = time.time() if jetzt is None else jetzt
-    proben = []
-    for zeile in _zeilen(ordner, jetzt - tage * 86400.0, jetzt):
-        live, ein = zeile.get("live"), zeile["eingaben"]
-        if not live or ein.get("t") is None or ein.get("ausloeser") != "tick":
-            continue
-        proben.append(Probe(ein["jetzt"], live["klappe_soll"], ein["t"], live["phase"], bool(ein.get("tuer_offen"))))
-    return proben
-
-
-def regler_proben(ordner: Path, jetzt: float, tage: float = 7.0) -> list[Probe]:
-    """Proben, in denen die aktuellen Reglerwerte der App die Klappe geführt haben.
-
-    Ab 0.4.6 steht der Modus in jeder Zeile, für ältere Zeilen gelten die Zeiträume aus dem Änderungsprotokoll."""
-    raeume = regler_zeitraeume(ordner, jetzt)
-    try:
-        with open(ordner / "aenderungen.jsonl", encoding="utf-8") as datei:
-            seit = max((float(z["zeit"]) for z in map(json.loads, filter(str.strip, datei))
-                        if z.get("was") in REGLER_FELDER), default=0.0)
-    except (OSError, ValueError, KeyError, TypeError):
-        seit = 0.0
-    proben = []
-    for zeile in _zeilen(ordner, max(jetzt - tage * 86400.0, seit), jetzt):
-        live, ein = zeile.get("live"), zeile["eingaben"]
-        if not live or ein.get("t") is None or ein.get("ausloeser") != "tick":
-            continue
-        betrieb = (zeile.get("anzeige") or {}).get("betrieb")
-        if betrieb is None:
-            betrieb = any(von <= ein["jetzt"] <= bis for von, bis in raeume)
-        if betrieb:
-            proben.append(Probe(ein["jetzt"], live["klappe_soll"], ein["t"], live["phase"],
-                                bool(ein.get("tuer_offen"))))
-    return proben
-
-
-def aenderungen_lesen(ordner: Path, anzahl: int = 15) -> list[dict]:
-    try:
-        with open(ordner / "aenderungen.jsonl", encoding="utf-8") as datei:
-            zeilen = datei.readlines()[-anzahl:]
-    except OSError:
-        return []
-    ergebnis = []
-    for text in reversed(zeilen):
-        try:
-            ergebnis.append(json.loads(text))
-        except ValueError:
-            continue
-    return ergebnis
 
 
 def uhrzeit(zeit: float) -> str:

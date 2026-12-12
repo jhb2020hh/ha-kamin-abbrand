@@ -111,29 +111,153 @@ def test_mehrere_fehler_in_folge_sind_eine_stoerung():
     lauf(ablauf())
 
 
-def test_abweichung_ueber_10_prozent_laenger_als_2_min():
+# ---- Klappe folgt nicht --------------------------------------------------------------
+
+class Antrieb:
+    """Sekundentakt: Antrieb mit Laufzeit, die Rückmeldung hinkt 12 s nach und steht in der Mitte zu hoch."""
+
+    def __init__(self, ist=0.0, laufzeit=150.0, fehler=5.9):
+        self.s = Stand(rollen={**ROLLEN, "klappe_ist": "sensor.ist"}, ist=ist)
+        self.pos, self.laufzeit, self.fehler = float(ist), laufzeit, fehler
+        self.klemmt = False
+        self.alt = [float(ist)] * 12
+        self.t = 0
+
+    async def fahren(self, soll, dauer):
+        for _ in range(dauer):
+            if not self.klemmt:
+                schritt = 100 / self.laufzeit
+                self.pos += max(-schritt, min(schritt, soll - self.pos))
+            p = self.alt.pop(0)
+            self.alt.append(self.pos)
+            self.s.ist = p + self.fehler * min(1.0, p / 10, (100 - p) / 10)
+            if self.t % 5 == 0:
+                await self.s.a.klappe(soll, 1000 + self.t)
+            self.t += 1
+
+    @property
+    def meldungen(self):
+        return self.s.stoerungen
+
+
+def test_gesunder_antrieb_auf_langem_weg_meldet_nichts():
+    """12.12.2026, 10:38: 100 → 10 %. Nach 120 s stand die Klappe noch bei 24 %, danach bleibend bei 15,9 %."""
     async def ablauf():
-        s = Stand(rollen={**ROLLEN, "klappe_ist": "sensor.ist"}, ist=20)
-        await s.a.klappe(40, 1000)
-        await s.a.klappe(40, 1120)
-        assert s.stoerungen == []
-        await s.a.klappe(40, 1121)
-        assert len(s.stoerungen) == 1 and "folgt nicht" in s.stoerungen[0]
-        await s.a.klappe(40, 1200)
-        assert len(s.stoerungen) == 1
-        s.ist = 35
-        await s.a.klappe(40, 1210)
-        assert s.a.stoerung is None
+        a = Antrieb(ist=100)
+        await a.fahren(100, 60)
+        await a.fahren(10, 1800)
+        assert a.s.ist == pytest.approx(15.9)
+        for soll in (100, 0, 100, 10, 45, 8):
+            await a.fahren(soll, 300)
+        assert a.meldungen == []
     lauf(ablauf())
 
 
-def test_abweichung_innerhalb_10_prozent_und_ohne_rueckmeldung_still():
+@pytest.mark.parametrize("takt", [15, 40, 60, 100])
+def test_staendig_neues_soll_gesund_ruhig_geklemmt_gemeldet(takt):
     async def ablauf():
-        s = Stand(rollen={**ROLLEN, "klappe_ist": "sensor.ist"}, ist=30)
-        await s.a.klappe(40, 1000)
-        await s.a.klappe(40, 1500)
-        s.ist = None
+        a = Antrieb(ist=50)
+        for i in range(3600 // takt):
+            await a.fahren(100 if i % 2 else 10, takt)
+        assert a.meldungen == []
+        a.klemmt = True
+        beginn, anzahl = a.t, 0
+        while not a.meldungen and a.t - beginn < 900:
+            await a.fahren(100 if anzahl % 2 else 10, takt)
+            anzahl += 1
+        assert a.meldungen and a.t - beginn <= 300
+        for i in range(20):
+            await a.fahren(100 if i % 2 else 10, takt)
+        assert len(a.meldungen) == 1        # solange sie klemmt, keine zweite
+    lauf(ablauf())
+
+
+def test_schleichend_wanderndes_soll_entdeckt_den_klemmer():
+    """Der Regler verstellt alle 5 s um 1 %: Jede Änderung wäre ein Neubeginn der alten Frist."""
+    async def ablauf():
+        a = Antrieb(ist=40)
+        await a.fahren(40, 120)
+        a.klemmt = True
+        for i in range(60):
+            await a.fahren(40 + min(i, 40), 5)
+        assert len(a.meldungen) == 1
+    lauf(ablauf())
+
+
+@pytest.mark.parametrize("steht, soll, hoechstens", [
+    (100, 10, 200),     # klemmt offen
+    (5, 100, 210),      # klemmt fast zu
+    (0, 10, 80),        # zu statt Glutstellung: die Glut erstickt
+    (24, 10, 85),       # bleibt auf dem Weg stecken
+    (40, 55, 90),       # kleiner Weg
+])
+def test_klemmer_werden_gemeldet(steht, soll, hoechstens):
+    async def ablauf():
+        a = Antrieb(ist=steht, fehler=0)
+        a.klemmt = True
+        await a.fahren(soll, hoechstens + 10)
+        assert a.meldungen == [f"Die Klappe folgt nicht: Soll {soll} %, Ist {steht} %."]
+        await a.fahren(soll, 3600)
+        assert len(a.meldungen) == 1
+    lauf(ablauf())
+
+
+def test_stecken_geblieben_mitten_in_der_fahrt_und_wieder_geloest():
+    async def ablauf():
+        a = Antrieb(ist=100)
+        await a.fahren(10, 60)
+        a.klemmt = True
+        await a.fahren(10, 180)
+        assert len(a.meldungen) == 1 and a.s.a.stoerung
+        a.klemmt = False
+        await a.fahren(10, 120)
+        assert a.s.a.stoerung is None
+        a.klemmt = True         # Ein neuer Klemmer meldet sich neu.
+        await a.fahren(100, 260)
+        assert len(a.meldungen) == 2
+    lauf(ablauf())
+
+
+def test_rauschen_der_rueckmeldung_verdeckt_keinen_klemmer():
+    async def ablauf():
+        s = Stand(rollen={**ROLLEN, "klappe_ist": "sensor.ist"})
+        for i in range(60):
+            s.ist = 60 + (1.4 if i % 2 else -1.4)
+            await s.a.klappe(30, 1000 + 5 * i)
+        assert len(s.stoerungen) == 1
+    lauf(ablauf())
+
+
+def test_kriechender_antrieb_wird_gemeldet_ein_traeger_nicht():
+    async def ablauf():
+        a = Antrieb(ist=100, laufzeit=240)
+        await a.fahren(10, 600)
+        assert a.meldungen == []
+        b = Antrieb(ist=100, laufzeit=1000)
+        await b.fahren(10, 400)
+        assert len(b.meldungen) == 1
+    lauf(ablauf())
+
+
+@pytest.mark.parametrize("ist, soll, gemeldet", [(50, 40, False), (30, 40, False), (51, 40, True), (29, 40, True),
+                                                 (15.9, 10, False), (5, 10, False), (4, 10, True), (0, 5, False)])
+def test_bleibende_abweichung(ist, soll, gemeldet):
+    async def ablauf():
+        s = Stand(rollen={**ROLLEN, "klappe_ist": "sensor.ist"}, ist=ist)
+        for t in range(0, 900, 5):
+            await s.a.klappe(soll, 1000 + t)
+        assert bool(s.stoerungen) == gemeldet
+    lauf(ablauf())
+
+
+def test_ohne_rueckmeldung_und_ueber_luecken_kein_alarm():
+    async def ablauf():
+        s = Stand(rollen={**ROLLEN, "klappe_ist": "sensor.ist"}, ist=None)
+        for t in range(0, 900, 5):
+            await s.a.klappe(40, 1000 + t)
+        s.ist = 100
         await s.a.klappe(40, 2000)
+        await s.a.klappe(40, 9000)      # zwei Stunden ohne Lauf sind kein zweistündiger Stillstand
         assert s.stoerungen == []
     lauf(ablauf())
 
@@ -141,8 +265,8 @@ def test_abweichung_innerhalb_10_prozent_und_ohne_rueckmeldung_still():
 def test_rueckmeldung_des_ausgangs_selbst_vergleicht_die_ausgabe():
     async def ablauf():
         s = Stand(rollen={**ROLLEN, "klappe_ist": "cover.k"}, ist=70, invertiert=True)
-        await s.a.klappe(30, 1000)
-        await s.a.klappe(30, 1200)
+        for t in range(0, 600, 5):
+            await s.a.klappe(30, 1000 + t)
         assert s.stoerungen == []
     lauf(ablauf())
 

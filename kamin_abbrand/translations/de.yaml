@@ -4,4 +4,4 @@ configuration:
     description: Ausführlichkeit des App-Protokolls.
   helfer_praefix:
     name: Helfer-Präfix
-    description: Namensanfang der Helfer, zum Beispiel input_number.<Präfix>_t_ziel und input_select.<Präfix>_phase.
+    description: Nur nötig, wenn noch Helfer einer eigenen Kamin-Automation vorhanden sind. Namensanfang, zum Beispiel input_number.<Präfix>_t_ziel und input_select.<Präfix>_phase.

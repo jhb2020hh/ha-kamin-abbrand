@@ -16,8 +16,17 @@ from kern.typen import AKTION_SNIFFER_RESTART, AKTION_WARTUNG_AUS
 log = logging.getLogger(__name__)
 
 KLAPPE_WIEDERHOLEN_S = 300.0
+# „Klappe folgt nicht“. Belimo LM24A-SR-F: 150 s für den vollen Weg, Stellgenauigkeit ±5 %. Gemessen an drei Tagen:
+# 0,68 %/s, die Rückmeldung hinkt 10-15 s nach und steht in der Mitte des Wegs bleibend 4-6 % (einmal 8,8 %) höher
+# als das Soll, an den Enden höchstens 1 % daneben.
 ABWEICHUNG_PROZENT = 10.0
-ABWEICHUNG_DAUER_S = 120.0
+ABWEICHUNG_ZU_MIN = 5.0         # Nahe zu zählt schon weniger, siehe _toleranz
+LAUFZEIT_S = 150.0              # voller Weg
+LANGSAM_FAKTOR = 2.0            # Erst unter halber Geschwindigkeit gilt ein Antrieb als zu langsam
+STILLSTAND_RESERVE_S = 60.0     # Nachlauf der Rückmeldung und Anlaufen, zusätzlich zur Zeit für den Weg
+KONTO_ABBAU = 1 / 3             # In der Toleranz sinkt das Konto langsamer, als es außerhalb steigt
+KONTO_SCHRITT_MAX_S = 30.0      # Eine Lücke (HA weg) zählt höchstens so viel
+BEWEGT_PROZENT = 3.0            # mehr als das Rauschen der Rückmeldung
 FEHLER_GRENZE = 3
 SICHER_VERSUCHE = 3
 SICHER_PAUSE_S = 1.0
@@ -116,7 +125,6 @@ class Ausgaenge:
         uhr: Callable[[], float],
         *,
         wiederholen_s: float = KLAPPE_WIEDERHOLEN_S,
-        abweichung_dauer_s: float = ABWEICHUNG_DAUER_S,
         fehler_grenze: int = FEHLER_GRENZE,
         sicher_pause_s: float = SICHER_PAUSE_S,
     ) -> None:
@@ -128,7 +136,6 @@ class Ausgaenge:
         self._stoerung_melden = stoerung_melden
         self._uhr = uhr
         self._wiederholen_s = wiederholen_s
-        self._abweichung_dauer_s = abweichung_dauer_s
         self._fehler_grenze = fehler_grenze
         self._sicher_pause_s = sicher_pause_s
         self.gesendet: Optional[int] = None
@@ -136,7 +143,10 @@ class Ausgaenge:
         self._zeit = 0.0
         self._fehlschlaege = 0
         self._zaehler: Optional[int] = None
-        self._abweichung_seit: Optional[float] = None
+        self._stillstand_s = 0.0
+        self._geprueft: Optional[float] = None
+        self._ist_bewegt: Optional[float] = None    # Iststellung bei der letzten echten Bewegung
+        self._ist_bei_meldung = 0.0
         self.stoerung_schalten: Optional[str] = None
         self.stoerung_abweichung: Optional[str] = None
         self._ohne_rolle_geloggt: set[str] = set()
@@ -152,7 +162,7 @@ class Ausgaenge:
         self.gesendet = self._ausgabe = self._befehlswert = None
         self._kuerzlich.clear()
         self._zeit = 0.0
-        self._abweichung_seit = None
+        self._geprueft = None
         self._zaehler = None
 
     def stoerung_quittieren(self) -> Optional[str]:
@@ -164,6 +174,7 @@ class Ausgaenge:
     def zuruecksetzen(self) -> None:
         self.vergessen()
         self._fehlschlaege = 0
+        self._stillstand_s = 0.0
         self.stoerung_schalten = self.stoerung_abweichung = None
 
     def _rolle(self, name: str) -> Optional[str]:
@@ -224,21 +235,53 @@ class Ausgaenge:
             return None
         return wert
 
+    @staticmethod
+    def _toleranz(soll: float, ist: float) -> float:
+        """10 Prozentpunkte. Steht die Klappe nahe zu weiter geschlossen als verlangt, zählt schon weniger: Bei
+        Soll 10 % bliebe eine ganz geschlossene Klappe sonst unbemerkt, und die Glut bekäme keine Luft."""
+        if ist >= soll:
+            return ABWEICHUNG_PROZENT
+        return min(max(soll / 2, ABWEICHUNG_ZU_MIN), ABWEICHUNG_PROZENT)
+
     def _rueckmeldung_pruefen(self, jetzt: float) -> None:
+        """Meldet eine Klappe, die weit weg vom Ziel steht oder nur noch kriecht.
+
+        Ein Zeitkonto statt einer Frist: Außerhalb der Toleranz steigt es, Bewegung baut es ab. Die Richtung zählt
+        nicht: Nach einer Umkehr läuft die Rückmeldung erst noch nach, und ein falsch herum laufender Antrieb steht
+        bald am Anschlag. Ein neues Soll setzt es nicht zurück, sonst bliebe ein Klemmer bei laufend geändertem Soll
+        unentdeckt. Gemeldet wird, wenn es die Zeit für den restlichen Weg samt Reserve übersteigt."""
         ist_eid = self._rollen().get(KLAPPE_IST)
         ist = self._stellung(ist_eid) if ist_eid else None
         if ist is None or self.gesendet is None:
-            self._abweichung_seit = None
+            self._geprueft = None
             return
         # Meldet der Ausgang sich selbst zurück, sieht man dort die Ausgabe, nicht die Stellung.
-        erwartet = self._ausgabe if ist_eid == self._rollen().get(KLAPPE) else self.gesendet
-        if abs(ist - erwartet) <= ABWEICHUNG_PROZENT:
-            self._abweichung_seit = None
-            self.stoerung_abweichung = None
+        echo = ist_eid == self._rollen().get(KLAPPE)
+        erwartet = self._ausgabe if echo else self.gesendet
+        abweichung = abs(ist - erwartet)
+        passt = abweichung <= (ABWEICHUNG_PROZENT if echo else self._toleranz(erwartet, ist))
+        if self._ist_bewegt is None:
+            self._ist_bewegt = ist
+        weg = abs(ist - self._ist_bewegt)
+        if weg >= BEWEGT_PROZENT:
+            self._ist_bewegt = ist
+            self._stillstand_s -= weg * LAUFZEIT_S / 100 * LANGSAM_FAKTOR
+        if self._geprueft is not None:
+            dt = min(max(jetzt - self._geprueft, 0.0), KONTO_SCHRITT_MAX_S)
+            self._stillstand_s += -dt * KONTO_ABBAU if passt else dt
+        self._stillstand_s = max(self._stillstand_s, 0.0)
+        self._geprueft = jetzt
+        grenze = STILLSTAND_RESERVE_S + abweichung * LAUFZEIT_S / 100
+        if passt:
+            # Kreuzt nur das Soll eine klemmende Klappe, ist nichts behoben: Sie muss sich bewegt haben oder passen bleiben.
+            if abs(ist - self._ist_bei_meldung) >= BEWEGT_PROZENT or self._stillstand_s == 0:
+                self.stoerung_abweichung = None
             return
-        if self._abweichung_seit is None:
-            self._abweichung_seit = jetzt
-        if jetzt - self._abweichung_seit > self._abweichung_dauer_s and self.stoerung_abweichung is None:
+        if self._stillstand_s <= grenze:
+            return
+        self._stillstand_s = grenze     # gedeckelt, damit es nach dem Lösen wieder abläuft
+        if self.stoerung_abweichung is None:
+            self._ist_bei_meldung = ist
             self.stoerung_abweichung = f"Die Klappe folgt nicht: Soll {erwartet:.0f} %, Ist {ist:.0f} %."
             self._stoerung_melden(self.stoerung_abweichung)
 

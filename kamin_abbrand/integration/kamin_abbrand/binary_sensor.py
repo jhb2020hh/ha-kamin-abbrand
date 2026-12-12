@@ -11,7 +11,7 @@ _LISTE = (
     ("stoerung", "Störung", BinarySensorDeviceClass.PROBLEM),
     ("nachlegen_empfohlen", "Nachlegen empfohlen", None),
     ("fuehler_stumm", "Fühler stumm", BinarySensorDeviceClass.PROBLEM),
-    ("beobachtung", "Lauschen", None),
+    ("beobachtung", "Nur Anzeige", None),
     ("ausgaenge_zugewiesen", "Ausgänge zugewiesen", None),
 )
 
