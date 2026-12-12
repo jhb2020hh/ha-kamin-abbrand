@@ -27,6 +27,7 @@ class Punkt:
     schluessel: str
     text: str
     hart: bool = True      # Hart wirkt sofort, sonst erst nach der Karenz (siehe main.BEDINGUNG_KARENZ_S)
+    stoert: bool = True    # False: nur ein Hinweis, die App regelt weiter
 
     def als_dict(self) -> dict:
         return {"schluessel": self.schluessel, "text": self.text}
@@ -68,10 +69,11 @@ def offene_punkte(app: Any, jetzt: float, start: bool = False) -> list[Punkt]:
         wert = ein.wert(automation)
         if wert == "on" and not start:
             offen.append(Punkt("automation", "Die konkurrierende Automation ist eingeschaltet und ließ sich nicht "
-                                             "wieder ausschalten."))
+                                             "wieder ausschalten. Die App versucht es weiter und überschreibt deren "
+                                             "Klappenstellung.", stoert=False))
         elif wert not in ("on", "off"):
             offen.append(Punkt("automation", "Der Zustand der konkurrierenden Automation ist nicht lesbar. "
-                                             "Sie muss aus sein, damit sie die Klappe nicht überschreibt.", hart=False))
+                                             "Sie muss aus sein, damit sie die Klappe nicht überschreibt.", hart=False, stoert=False))
 
     if not rollen.get("ausgang_heartbeat") and not s.ohne_watchdog_bestaetigt:
         offen.append(Punkt("watchdog", "Watchdog zuweisen oder bestätigen, dass die Klappe bei einem Ausfall nicht schließen kann."))

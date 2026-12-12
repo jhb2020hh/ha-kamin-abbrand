@@ -27,6 +27,8 @@ log = logging.getLogger(__name__)
 PFLICHT, EMPFOHLEN, OPTIONAL, ERWEITERT = "pflicht", "empfohlen", "optional", "erweitert"
 EINGANG, AUSGANG = "eingang", "ausgang"
 LAUSCHEN, BETRIEB = "lauschen", "betrieb"
+# Nur Anzeige: Nach einer Störung steht gespeichert „lauschen“ plus der Eintrag `stoerung`.
+STOERSTELLUNG = "stoerung"
 # Einmalige Bestätigung vor dem ersten Betrieb.
 BESTAETIGUNG_PUNKTE = ("co_melder", "hersteller", "verantwortung")
 OHNE_WATCHDOG = "ohne_watchdog"
@@ -57,7 +59,7 @@ ROLLEN: tuple[Rolle, ...] = (
           ("sensor",), PFLICHT, einheit="°C", fahrenheit=True),
     Rolle("abgas_fehler", "Abgasfühler Fehler",
           "Meldet einen Defekt des Abgasfühlers, zum Beispiel ein offenes Thermoelement (an = Fehler). "
-          "Bei Feuer geht die App dann sofort in Störung und öffnet die Klappe, im Betrieb fällt sie auf Lauschen zurück.",
+          "Hält der Defekt bei Feuer 3 min an, schaltet die App die Regelung ab und stellt die Klappe auf die Störstellung.",
           ("binary_sensor",)),
     Rolle("tuer", "Türkontakt", "Meldet, ob die Ofentür offen ist. Die Klappe öffnet dann sofort.",
           ("binary_sensor",), EMPFOHLEN),
@@ -104,7 +106,7 @@ ROLLEN: tuple[Rolle, ...] = (
           ("sensor",), ERWEITERT),
     Rolle("konkurrierende_automation", "Konkurrierende Automation",
           "Automation, die die Klappe sonst steuert. Die App schaltet sie beim Wechsel auf Betrieb aus "
-          "und bei Lauschen oder einem Rückfall wieder an.",
+          "und lässt sie danach aus.",
           ("automation",)),
     Rolle("ausgang_klappe", "Klappe Soll", "Hierhin schreibt die App im Betrieb die Klappenstellung.",
           _STELLGLIED, EMPFOHLEN, AUSGANG),
@@ -227,8 +229,10 @@ PARAMETER_THEMEN: tuple[tuple[str, tuple[Feld, ...]], ...] = (
         _f("fuehler_art", "Abgasfühler", "LEDA LUC: meldet nur Änderungen, Druck und CAN-Alter überbrücken einen stehenden Wert. "
            "Eigener Fühler: meldet regelmäßig, nur sein eigenes Alter zählt.", 1, 2, 1, "", auswahl=FUEHLER_AUSWAHL),
         _f("fuehler_timeout", "Fühler gilt ohne Feuer als stumm nach", "So lange darf der Messwert ohne Meldung bleiben, solange kein Feuer brennt.", 60, 3600, 30, "s"),
-        _f("fuehler_timeout_feuer", "Fühler gilt bei Feuer als stumm nach", "Bei Feuer (Anheizen, Abbrand, Ausbrand) geht die App danach in Störung und öffnet die Klappe ganz. Mindestens doppelt so lang wie die längste Meldepause des Fühlers: Sendet er bei kleinen Änderungen nur alle 60 s, also 120 s.", 15, 600, 5, "s"),
-        _f("fuehler_ausfall", "Störung bei ausgefallenem Fühler nach", "So lange darf der Abgasfühler in Home Assistant „nicht verfügbar“ sein.", 10, 300, 5, "s"),
+        _f("fuehler_timeout_feuer", "Fühler gilt bei Feuer als stumm nach", "Bei Feuer (Anheizen, Abbrand, Ausbrand) schaltet die App danach die Regelung ab und stellt die Klappe auf die Störstellung. Mindestens doppelt so lang wie die längste Meldepause des Fühlers: Sendet er bei kleinen Änderungen nur alle 60 s, also 120 s.", 15, 600, 5, "s"),
+        _f("fuehler_ausfall", "Störung bei ausgefallenem Fühler nach", "So lange darf der Abgasfühler in Home Assistant „nicht verfügbar“ sein. 180 s überbrückt die App immer.", 10, 300, 5, "s"),
+        _f("klappe_stoerung", "Klappe bei Störung", "Feste Stellung nach einer Störung, bis du die Regelung wieder einschaltest. "
+           "Bei offener Tür steht die Klappe trotzdem auf 100 %.", 20, 100, 5, "%"),
         _f("feuer_twt_anstieg", "Feuer am Wasser erkannt ab", "So viel muss das Wasser in 10 Minuten steigen.", 1, 20, 0.5, "K"),
         _f("wartung_timeout", "Wartung endet nach", "Danach beendet die App die Wartung von selbst.", 5, 240, 5, "min"),
         _f("klappe_wartung", "Klappe in der Wartung", "Stellung zum Reinigen.", 0, 100, 5, "%"),
@@ -356,8 +360,11 @@ class Speicher:
             daten["wartung"] = {"basis_s": float(daten["betrieb_s"]), "letzte_reinigung": None, "erinnert": None}
         # Alles außer einem klaren „betrieb“ heißt Lauschen, auch eine verdorbene Datei.
         daten["modus"] = BETRIEB if daten.get("modus") == BETRIEB else LAUSCHEN
-        # Nur ein klares true: Dann hat die App die konkurrierende Automation ausgeschaltet und schaltet sie wieder ein.
-        daten["automation_von_app_aus"] = daten.get("automation_von_app_aus") is True
+        # Bis 0.5.6 schaltete die App die konkurrierende Automation bei einem Rückfall wieder ein. Das gibt es nicht mehr.
+        daten.pop("automation_von_app_aus", None)
+        stoerung = daten.get("stoerung")
+        daten["stoerung"] = ({"zeit": als_zahl(stoerung.get("zeit")) or 0.0, "grund": str(stoerung.get("grund") or "")}
+                             if isinstance(stoerung, dict) else None)
         if not isinstance(daten.get("betrieb_bestaetigung"), dict):
             daten["betrieb_bestaetigung"] = {}
         if not isinstance(daten.get("rueckfragen"), dict):
@@ -539,9 +546,9 @@ class Speicher:
         return self.daten["modus"]
 
     @property
-    def automation_von_app_aus(self) -> bool:
-        """True, solange die App die konkurrierende Automation ausgeschaltet hat und sie wieder einschalten muss."""
-        return self.daten["automation_von_app_aus"]
+    def stoerung(self) -> Optional[dict]:
+        """{"zeit", "grund"}, solange eine Störung auf das Wiedereinschalten von Hand wartet."""
+        return self.daten["stoerung"]
 
     @property
     def bestaetigung(self) -> dict:
@@ -695,23 +702,17 @@ class Speicher:
         self.daten["tuerkontakt_vorhanden"] = bool(vorhanden)
         self.speichern()
 
-    def modus_setzen(self, modus: str) -> None:
-        """Erst auf der Platte, dann gilt es: Scheitert das Schreiben, wirft das EinstellungsFehler."""
-        alt = self.daten["modus"]
+    def modus_setzen(self, modus: str, stoerung: Optional[dict] = None) -> None:
+        """Erst auf der Platte, dann gilt es: Scheitert das Schreiben, wirft das EinstellungsFehler.
+        Ohne `stoerung` ist eine frühere erledigt, jeder Moduswechsel von Hand hebt sie also auf."""
+        alt = self.daten["modus"], self.daten["stoerung"]
         self.daten["modus"] = BETRIEB if modus == BETRIEB else LAUSCHEN
+        self.daten["stoerung"] = stoerung
         try:
             self.speichern()
         except EinstellungsFehler:
-            self.daten["modus"] = alt
+            self.daten["modus"], self.daten["stoerung"] = alt
             raise
-
-    def automation_merken(self, von_app_aus: bool) -> None:
-        """Sofort auf die Platte, damit auch ein Neustart weiß, ob die Automation wieder an muss.
-        Scheitert das Schreiben, bleibt der Merker im Speicher und es wirft EinstellungsFehler."""
-        if self.daten["automation_von_app_aus"] is bool(von_app_aus):
-            return
-        self.daten["automation_von_app_aus"] = bool(von_app_aus)
-        self.speichern()
 
     def bestaetigung_speichern(self, roh: Any, jetzt: float, version: str) -> None:
         """Merkt sich nur vollständige Angaben, mit Datum und Version. Bestehendes bleibt."""

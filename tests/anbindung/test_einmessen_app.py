@@ -691,8 +691,7 @@ def test_nach_neustart_stellt_die_automatik(tmp_path):
     asyncio.run(ablauf())
 
 
-@pytest.mark.parametrize("stoerung", ["kern", "verbindung"])
-def test_rueckfall_waehrend_der_handregelung_beendet_sie(tmp_path, stoerung):
+def test_stoerung_waehrend_der_handregelung_beendet_sie(tmp_path):
     async def ablauf():
         async with FakeHa() as ha:
             kalt_anlage(ha)
@@ -701,14 +700,8 @@ def test_rueckfall_waehrend_der_handregelung_beendet_sie(tmp_path, stoerung):
                 await app.einmessen_starten(2, False, "")
                 kennung = app.einmessung.kennung
                 await schritt(app, ha, zeit, 20)
-                if stoerung == "kern":
-                    def kaputt(_):
-                        raise RuntimeError("Kern kaputt")
-                    app.steuerungen[NEU].schritt = kaputt
-                else:
-                    app._getrennt_seit = zeit[0] - 4000
-                await schritt(app, ha, zeit, 20)
-                assert not app.im_betrieb and app.rueckfall is not None
+                await app._stoerung_ausloesen("Testgrund.")
+                assert not app.im_betrieb and app.stoerung is not None
                 assert app.einmessung is None
                 await app.einmessen_abwarten()
                 assert app.einmess_ablage.kopf(kennung)["ende_grund"] == "lauschen"

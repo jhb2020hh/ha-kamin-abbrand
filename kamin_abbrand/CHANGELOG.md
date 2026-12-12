@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.7
+
+- Geändert: Bei einer Störung fällt die App nicht mehr auf die alte Automation in Home Assistant zurück. Sie schaltet die Regelung ab, stellt die Klappe fest auf die neue „Klappe bei Störung“ (Vorgabe 30 %, bei offener Tür 100 %), schickt eine Nachricht und wartet, bis die Regelung von Hand wieder eingeschaltet wird. Das gilt auch nach einem Neustart der App.
+- Geändert: Die App schaltet die konkurrierende Automation nie wieder ein, auch nicht beim Wechsel auf Lauschen.
+- Korrigiert: Nach einer Trennung von Home Assistant über 30 s gab die App die Regelung ab. Rechnete die Automation dort mit einem anderen Fühler, schloss sie die Klappe bei vollem Feuer. Jetzt regelt die App nach der Trennung weiter.
+- Korrigiert: Ein gleichbleibender Messwert sah wie ein stummer Fühler aus, weil Home Assistant nur Änderungen meldet. Die App fragt jetzt nach, wann der Fühler zuletzt gesendet hat.
+- Korrigiert: Ein Fehler beim Schreiben des Verlaufs, in der Statistik oder in der Anzeige beendete die Regelung.
+- Korrigiert: Ist die Automation aus, zeigte die App im Lauschen deren stehen gebliebene Phase, etwa „Der Ofen ist aus“ bei Feuer.
+- Neu: Fühlerausfälle bis 3 Minuten werden überbrückt. Nach 1 Minute startet die App den Fühler neu (Rolle „Fühler-Neustart“).
+- Geändert: „Fühler gilt bei Feuer als stumm nach“ hat die Vorgabe 180 s statt 120 s. Fällt der Fühler bei kaltem Ofen aus, wartet die App bis zu 30 Minuten ohne Störung.
+- Neu: Einzelne Rechenfehler beenden die Regelung nicht mehr.
+- Neu: Prüfung des Abgasfühlers gegen das Wasser: Versatz wird ausgeglichen, Verschmutzung gemeldet, ein abgerutschter Fühler als Störung erkannt.
+- Geändert: Ist die Art des Abgasfühlers nicht gewählt und gehört er nicht zum LUC, gilt er als eigener Fühler. Der Druck des LUC verdeckt dann keinen toten Fühler mehr.
+- Geändert: „Störung“ und „Betrieb“ gehen als normale Nachricht raus, nicht mehr durch den Fokus-Modus.
+
 ## 0.5.6
 
 - Neu: Nachlegen im laufenden Abbrand ohne Anheizen (Issue #4, Regelstand neu). Bisher ging es nach dem Schließen der Tür immer ins Anheizen mit fester Klappe 60 %, und die Abbrand-Dauer zählte zwei kurze Abbrände. Ist das Abgas beim Schließen noch mindestens „Abbrand beginnt bei“ (160 °C), geht es jetzt direkt zurück in den Abbrand:

@@ -180,20 +180,20 @@ def test_fehlende_rolle_wird_geloggt_und_nichts_geschaltet(aktion, caplog):
 def test_ohne_klappenrolle_und_watchdogrolle_wird_nichts_geschaltet():
     async def ablauf():
         s = Stand(rollen={})
-        assert not await s.a.klappe(40, 1000) and not await s.a.heartbeat(1000) and not await s.a.sicher_oeffnen()
+        assert not await s.a.klappe(40, 1000) and not await s.a.heartbeat(1000) and not await s.a.sicher_stellen()
         assert s.aufrufe == []
     lauf(ablauf())
 
 
-def test_sicher_oeffnen_sendet_auch_ohne_aenderung_und_versucht_es_mehrfach():
+def test_sicher_stellen_sendet_auch_ohne_aenderung_und_versucht_es_mehrfach():
     async def ablauf():
         s = Stand()
         await s.a.klappe(100, 1000)
         s.fehler = OSError("weg")
-        assert not await s.a.sicher_oeffnen()
+        assert not await s.a.sicher_stellen()
         assert len(s.aufrufe) == 4
         s.fehler = None
-        assert await s.a.sicher_oeffnen()
+        assert await s.a.sicher_stellen()
         assert s.aufrufe[-1] == ("cover.set_cover_position", "cover.k", {"position": 100})
     lauf(ablauf())
 

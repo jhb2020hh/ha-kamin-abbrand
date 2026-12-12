@@ -47,7 +47,7 @@ def test_arten_sind_vollstaendig():
                                              "wasser_hinweis", "wasser_warnung", "wasser_alarm", "uebertemperatur",
                                              "einmessen"]
     assert all(a.titel for a in ARTEN)
-    assert {a.schluessel for a in ARTEN if a.dringend} == {"stoerung", "wasser_alarm", "betrieb", "uebertemperatur"}
+    assert {a.schluessel for a in ARTEN if a.dringend} == {"wasser_alarm", "uebertemperatur"}
 
 
 def test_leere_vorgabe_sendet_nichts(tmp_path):
@@ -81,7 +81,7 @@ def test_dringende_arten_senden_time_sensitive_die_anderen_nicht():
             b.melden(a.schluessel, "x")
         await b.abwarten()
         daten = {art: d for (_, titel, _, d), art in zip(sender.aufrufe, [a.schluessel for a in ARTEN])}
-        dringend = {"stoerung", "wasser_alarm", "betrieb", "uebertemperatur"}
+        dringend = {"wasser_alarm", "uebertemperatur"}
         assert {k for k, v in daten.items() if v == DRINGEND} == dringend
         assert all(v is None for k, v in daten.items() if k not in dringend)
     lauf(ablauf)

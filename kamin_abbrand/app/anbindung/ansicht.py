@@ -25,6 +25,7 @@ BETRIEB_NUR_HA_TEXT = ("Auch im Betrieb liest die App das nur. Bitte die zugewie
 AUTOTUNE_GESPERRT = "In dieser Version gesperrt: Der Testlauf darf die Klappe nicht bewegen."
 QUITTIEREN_LAUSCHEN_TEXT = ("Im Lauschen quittiert die App nichts: Die Automation in Home Assistant führt die Phase. "
                             "Eine Störung endet dort, sobald der Fühler wieder Werte liefert, ein Anheizfehler nach 90 min.")
+QUITTIEREN_STOERUNG_TEXT = "Die Regelung ist nach einer Störung aus. Ursache klären, dann den Betrieb wieder einschalten."
 
 # Phase: (Stil, blinkt, Satz für den Nutzer, Erklärung hinter dem Info-Knopf)
 ZUSTAENDE: dict[str, tuple[str, bool, str, str]] = {
@@ -44,8 +45,8 @@ ZUSTAENDE: dict[str, tuple[str, bool, str, str]] = {
                 "Die Klappe schließt langsam, damit keine Glut erstickt."),
     ANHEIZFEHLER: ("fehler", True, "Das Feuer ist nicht richtig angegangen. Bitte nachsehen.",
                    "Oft ist das Holz zu feucht oder zu dick. Die Klappe bleibt offen."),
-    STOERUNG: ("fehler", True, "Störung: Der Fühler meldet nichts. Die Klappe steht voll auf.",
-               "Ohne Messwert öffnet die Klappe zur Sicherheit. Die Störung endet bei frischen Werten."),
+    STOERUNG: ("fehler", True, "Störung: Der Fühler meldet nichts.",
+               "Ohne Messwert kann die Steuerung das Feuer nicht einordnen."),
     WARTUNG: ("wartung", False, "Wartung läuft.", "Die Klappe steht für die Reinigung auf der gewählten Stellung."),
 }
 PHASENBAND = (STANDBY, ANHEIZEN, ABBRAND, AUSBRAND, GLUT, ABKUEHLEN)
@@ -55,8 +56,9 @@ _FEUER_PHASEN = (ANHEIZEN, ABBRAND, AUSBRAND, GLUT)
 
 
 def _zustand_zum_zeigen(app: Any, jetzt: float) -> tuple[Optional[Any], str]:
-    """Im Lauschen bestimmt die Live-Automation, was der Ofen wirklich tut, im Betrieb die App."""
-    if app.im_betrieb:
+    """Führt die Live-Automation, zeigen ihre Helfer, was der Ofen tut, sonst rechnet die App. Ist die
+    Automation aus, stehen ihre Helfer still und zeigten „Der Ofen ist aus“ auch bei vollem Feuer."""
+    if app.app_fuehrt:
         stand = app.letzte.get(NEU)
         return (stand[0].zustand, "app") if stand else (None, "keine")
     live = app.eingaenge.startzustand(jetzt) if not app.ohne_helfer else None
@@ -140,9 +142,9 @@ def betrieb_zeigen(app: Any, jetzt: float) -> dict:
         "bestaetigt_version": eintrag["version"] if eintrag else None,
         "watchdog_zugewiesen": bool(s.rollen.get("ausgang_heartbeat")),
         "ohne_watchdog_bestaetigt": s.ohne_watchdog_bestaetigt,
-        "stoerung": app.ausgaenge.stoerung if app.im_betrieb else None,
+        "stoerung": app.ausgaenge.stoerung if app.haelt_klappe else None,
         "anlaufschutz": app.anlaufschutz,
-        "rueckfall": app.rueckfall,
+        "stoerstellung": None if app.stoerung is None else dict(app.stoerung, klappe=app.stoerstellung()),
     }
 
 
@@ -252,11 +254,16 @@ def status(app: Any, jetzt: Optional[float] = None) -> dict:
     leistung_app = app.speicher.leistung
     einrichtung = [x for x in fehlende_angaben(app.speicher.anlagenprofil, app.speicher.rollen)
                    if x["bereich"] not in (KOSTEN, AMORTISATION)]
-    gesendet = app.ausgaenge.gesendet if app.im_betrieb else None
+    gesendet = app.ausgaenge.gesendet if app.haelt_klappe else None
     fehlend = [r.titel for r in ROLLEN if r.stufe == "pflicht" and r.art != AUSGANG and not _rolle(app, r.schluessel)]
     hand = hand_zeigen(app, jetzt)
     if hand["aktiv"] and phase:
         stil, satz = "wartung", f"Handbetrieb: Klappe {hand['klappe']:.0f} %, noch {hand['rest_s'] / 60:.0f} min."
+    if app.stoerung is not None:
+        stil, blinkt = "fehler", True
+        satz = (f"Störung: Die Regelung ist aus, die Klappe steht fest auf {app.stoerstellung():.0f} %."
+                if app.stoerung["klappe_steht"] else "Störung: Die Klappe ließ sich nicht stellen. Bitte am Ofen prüfen!")
+        info = f"{app.stoerung['grund']} Ursache klären, dann unten die Regelung wieder einschalten."
     einmessen = app.einmessen_kurz(jetzt) if hasattr(app, "einmessen_kurz") else None
     if einmessen and einmessen["handregelung"] and phase:
         stil, satz = "wartung", (f"Einmessen: Klappe 100 %, du regelst an den Ofenklappen. "
@@ -266,11 +273,11 @@ def status(app: Any, jetzt: Optional[float] = None) -> dict:
         "phase": phase,
         "stil": stil,
         "blinkt": blinkt,
-        "satz": satz if phase else ("Bitte zuerst die Abgastemperatur zuweisen." if fehlend else satz),
+        "satz": satz if phase or app.stoerung is not None else ("Bitte zuerst die Abgastemperatur zuweisen." if fehlend else satz),
         "info": info,
         "quelle": quelle,
         "modus": app.modus,
-        "beobachtung": not app.im_betrieb,
+        "beobachtung": not app.haelt_klappe,
         "betrieb": betrieb_zeigen(app, jetzt),
         "phasenband": PHASENBAND,
         "fortschritt": fortschritt,
@@ -294,8 +301,11 @@ def status(app: Any, jetzt: Optional[float] = None) -> dict:
         "tuer_offen": {"on": True, "off": False}.get(ein.wert(tuer_eid)),
         "tuerkontakt_vorhanden": app.tuerkontakt_vorhanden(),
         "feuer": phase in _FEUER_PHASEN,
-        "stoerung": phase in (STOERUNG, ANHEIZFEHLER),
+        "stoerung": app.stoerung is not None or phase in (STOERUNG, ANHEIZFEHLER),
         "nachlegen_empfohlen": nachlegen,
+        # Ohne Wasserseite gibt es nichts zum Vergleichen.
+        "fuehler": (app.fuehlerpruefung.zeigen() | {"ueberbrueckt": app.messwertschutz.ueberbrueckt}
+                    if app.eingaenge.ent.t_wt else None),
         "fuehler_stumm": signal == SIGNAL_STUMM,
         "signal": signal or SIGNAL_FRISCH,
         "ausgaenge_zugewiesen": bool(_rolle(app, "ausgang_klappe")),

@@ -43,7 +43,7 @@ STATIK = Path(__file__).parent.parent / "web"
 KATALOG_GUELTIG_S = 10.0
 MAX_STUNDEN = 12.0
 MAX_KWH = 1_000_000.0
-VERSION = "0.5.6"     # Wie version in config.yaml, ein Test prüft das.
+VERSION = "0.5.7"     # Wie version in config.yaml, ein Test prüft das.
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -89,6 +89,7 @@ class Webserver:
         r.add_post("/api/autotune/uebernehmen", self._autotune_uebernehmen)
         r.add_post("/api/autotune/aktiv", self._autotune_aktiv)
         r.add_post("/api/daempfung/zuruecksetzen", self._daempfung_zuruecksetzen)
+        r.add_post("/api/fuehler/neu_lernen", self._fuehler_neu_lernen)
         r.add_get("/api/service", self._service)
         r.add_get("/api/benachrichtigungen", self._benachrichtigungen)
         r.add_post("/api/benachrichtigungen", self._benachrichtigungen_speichern)
@@ -445,6 +446,10 @@ class Webserver:
         self._setzen("regler_verstaerkung", vorschlag.kp)
         self._setzen("regler_nachstellzeit", vorschlag.tn)
         self._setzen("regler_vorhaltung", vorschlag.kd)
+        return web.json_response({"ok": True})
+
+    async def _fuehler_neu_lernen(self, _: web.Request) -> web.Response:
+        self.app.fuehlerpruefung.zuruecksetzen()
         return web.json_response({"ok": True})
 
     async def _daempfung_zuruecksetzen(self, _: web.Request) -> web.Response:

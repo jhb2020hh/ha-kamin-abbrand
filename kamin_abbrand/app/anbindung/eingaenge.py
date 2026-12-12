@@ -182,6 +182,9 @@ class Eingaenge:
             or _zeitstempel(roh.get("last_updated"))
             or geaendert
         )
+        if alt and alt.zustand == wert:
+            # Home Assistant liefert last_reported in get_states veraltet aus (home-assistant/core#181392).
+            gemeldet = max(gemeldet, alt.gemeldet)
         self._spiegel[eid] = Eintrag(wert, roh.get("attributes") or {}, gemeldet, geaendert)
 
         if eid == self.ent.abgas:
@@ -227,6 +230,17 @@ class Eingaenge:
             return
         self._parameter_gewarnt.pop(eid, None)
         setattr(self.parameter, feld, zahl)
+
+    def gemeldet_setzen(self, eid: str, zeit: float) -> None:
+        """Der Sensor hat seinen Wert bestätigt. Ohne das sähe ein gleichbleibender Wert wie ein stummer Fühler aus."""
+        eintrag = self._spiegel.get(eid)
+        if eintrag is None or eintrag.zustand in _WEG_ZUSTAENDE or zeit <= eintrag.gemeldet:
+            return
+        eintrag.gemeldet = zeit
+        if eid == self.ent.abgas:
+            zahl = self.temperatur_c(eid)
+            if zahl is not None:
+                self.ableitung.abgas(zeit, zahl)
 
     # ---- Abfragen -----------------------------------------------------
 

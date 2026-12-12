@@ -413,20 +413,21 @@ def test_handbetrieb_im_speicher(tmp_path):
     assert f.hand_bis is None and f.hand_dauer_min == 30
 
 
-@pytest.mark.parametrize("roh, erwartet", [(True, True), (False, False), ("ja", False), (1, False), (None, False)])
-def test_merker_der_automation_laden_und_pruefen(tmp_path, roh, erwartet):
+@pytest.mark.parametrize("roh, erwartet", [({"zeit": 5, "grund": "x"}, {"zeit": 5.0, "grund": "x"}), (None, None), ("ja", None),
+                                           ({"zeit": "?", "grund": None}, {"zeit": 0.0, "grund": ""})])
+def test_stoerung_laden_und_pruefen(tmp_path, roh, erwartet):
     pfad = tmp_path / "e.json"
-    pfad.write_text(json.dumps({"rollen": {}, "automation_von_app_aus": roh}), encoding="utf-8")
-    assert Speicher(pfad).automation_von_app_aus is erwartet
+    pfad.write_text(json.dumps({"rollen": {}, "stoerung": roh, "automation_von_app_aus": True}), encoding="utf-8")
+    s = Speicher(pfad)
+    assert s.stoerung == erwartet and "automation_von_app_aus" not in s.daten
 
 
-def test_merker_der_automation_wird_sofort_gespeichert(tmp_path):
+def test_moduswechsel_hebt_die_stoerung_auf(tmp_path):
     s = Speicher(tmp_path / "e.json")
-    assert s.automation_von_app_aus is False
-    s.automation_merken(True)
-    assert Speicher(tmp_path / "e.json").automation_von_app_aus is True
-    s.automation_merken(False)
-    assert Speicher(tmp_path / "e.json").automation_von_app_aus is False
+    s.modus_setzen("lauschen", {"zeit": 1.0, "grund": "x"})
+    assert Speicher(tmp_path / "e.json").stoerung == {"zeit": 1.0, "grund": "x"}
+    s.modus_setzen("betrieb")
+    assert Speicher(tmp_path / "e.json").stoerung is None
 
 
 def test_steigung_ueber_60_s_folgt_schneller_als_der_gradient():

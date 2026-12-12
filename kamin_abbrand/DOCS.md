@@ -21,13 +21,37 @@ In den Betrieb schaltet die App erst, wenn alle Bedingungen erfüllt sind. Was n
 
 - Die Klappe ist unter Anlage als motorisiert eingetragen, „Klappe Soll“ ist zugewiesen und erreichbar.
 - Der Abgasfühler liefert einen frischen, plausiblen Wert, Home Assistant ist verbunden, und der Regelstand `neu` liefert Ergebnisse.
-- Eine als „Konkurrierende Automation“ zugewiesene Automation schaltet die App beim Wechsel auf Betrieb selbst aus und bei Lauschen oder einem Rückfall wieder an. Lässt sie sich nicht ausschalten, bleibt die App im Lauschen. Zwei Regler auf derselben Klappe arbeiten gegeneinander: Gibt es weitere Automationen, die die Klappe bewegen, schalte sie selbst ab. Schreibt im Betrieb trotzdem etwas in den Klappen-Ausgang, stellt die App sofort ihren Wert wieder her und meldet das.
+- Eine als „Konkurrierende Automation“ zugewiesene Automation schaltet die App beim Wechsel auf Betrieb selbst aus. Sie bleibt danach aus, auch im Lauschen und nach einer Störung; willst du sie zurück, schalte sie selbst ein. Lässt sie sich nicht ausschalten, bleibt die App im Lauschen. Zwei Regler auf derselben Klappe arbeiten gegeneinander: Gibt es weitere Automationen, die die Klappe bewegen, schalte sie selbst ab. Schreibt im Betrieb trotzdem etwas in den Klappen-Ausgang, stellt die App sofort ihren Wert wieder her und meldet das.
 - Ein Watchdog ist zugewiesen, oder du bestätigst, dass die Klappe bei einem Ausfall nicht schließen kann.
 - Du bestätigst einmalig: CO-Melder vorhanden, Betrieb mit Hersteller oder Schornsteinfeger geklärt, Nutzung auf eigene Verantwortung.
 
 Im Betrieb führt der Regelstand `neu`. Rollen und Anlage lassen sich dann nicht ändern. Unter Anlage legst du fest, ob der Ausgang invertiert ist und welche Startspannung ein Antrieb mit 2-10-V-Eingang braucht.
 
-**Sicherer Zustand ist Klappe 100 % offen.** Dorthin fährt die App beim Zurückschalten auf Lauschen, beim Beenden, bei einem Fehler im Rechenkern und wenn eine Bedingung im Lauf wegfällt. In den letzten beiden Fällen fällt sie außerdem auf Lauschen zurück und meldet das. Kurze Ausfälle von Fühler, Klappe oder Verbindung überbrückt sie 30 Sekunden. Solange die App ein heißes Feuer nicht einordnen kann, bleibt die Klappe offen. Ist die Verbindung zu Home Assistant weg, kann die App nichts mehr schalten; dafür ist der Watchdog da. Fahre den ersten Abbrand im Betrieb unter Aufsicht.
+### Ausfälle und Störungen
+
+Kurze Ausfälle überbrückt die App, ohne dass die Regelung endet:
+
+- **Fühler ohne Wert, bis 3 Minuten:** Sie rechnet mit dem letzten guten Wert weiter. Nach 1 Minute startet sie den Fühler neu, wenn die Rolle „Fühler-Neustart“ zugewiesen ist.
+- **Fühler weg bei kaltem Ofen:** Sie wartet bis zu 30 Minuten, solange die Tür zu bleibt.
+- **Wert steht still:** Home Assistant meldet nur geänderte Werte. Die App fragt deshalb nach, ob der Fühler noch sendet.
+- **Home Assistant weg oder neu gestartet:** Die Klappe behält ihre Stellung. Danach regelt die App weiter, Fühler und Klappe haben 3 Minuten Zeit, wiederzukommen.
+- **Einzelner Rechenfehler:** Die Klappe behält ihre Stellung, die App versucht es neu. Fehler bei Verlauf, Statistik oder Anzeige berühren die Regelung nicht.
+
+Geht es so nicht weiter, ist es eine **Störung**. Die App schaltet die Regelung ab, stellt die Klappe fest auf die **Störstellung** (Vorgabe 30 %, unter Parameter → Sicherheit) und schickt eine Nachricht „Störung“. Bei offener Tür steht die Klappe auf 100 %, damit der Rauch abzieht. Dabei bleibt es, auch über einen Neustart der App, bis du auf der Startseite **Regelung wieder einschalten** drückst. Eine andere Automation übernimmt nicht.
+
+Damit die Nachricht ankommt, muss unter Benachrichtigungen bei „Störung“ ein Gerät angehakt sein.
+
+Beim Zurückschalten auf Lauschen und beim Beenden öffnet die App die Klappe auf 100 %. Solange sie ein heißes Feuer nicht einordnen kann, bleibt die Klappe ebenfalls offen. Ist die Verbindung zu Home Assistant weg, kann die App weder schalten noch Nachrichten senden; dafür ist der Watchdog da. Fahre den ersten Abbrand im Betrieb unter Aufsicht.
+
+### Prüfung des Abgasfühlers
+
+Bei wassergeführten Öfen prüft die App den Fühler von selbst (Karte „Abgasfühler“ in der Ansicht Experte):
+
+- **Versatz:** Ist der Ofen mindestens 6 Stunden kalt, vergleicht sie den Fühler mit dem Wärmetauscher. Aus den ersten drei Messungen lernt sie den normalen Abstand. Weicht der Fühler später um 4 bis 20 K davon ab, gleicht sie das aus. Bei mehr bekommst du eine Nachricht.
+- **Verschmutzung:** Je Abbrand vergleicht sie Abgastemperatur und Wasserleistung (Rolle „Wärmemengenzähler Leistung“). Nach 20 Abbränden kennt sie den normalen Wert. Zeigt der Fühler 30 % weniger als früher oder 40 % mehr, bekommst du eine Nachricht. Kleinere Änderungen gehen in der normalen Streuung unter.
+- **Widerspruch:** Meldet der Fühler kalt, während das Wasser Feuer zeigt, schließt die Klappe nicht unter die Störstellung. Nach 3 Minuten ist es eine Störung.
+
+Nach einem Tausch oder Umbau des Fühlers drückst du dort „Fühler getauscht: neu lernen“. Der Wert zeigt die Abgastemperatur ohne Ausgleich, gerechnet wird mit dem ausgeglichenen Wert.
 
 ### Rückmeldung der Klappe
 
@@ -37,21 +61,20 @@ Die Rolle „Klappe Iststellung“ darf einen Sensor in %, V oder mA bekommen. D
 
 Zum Testen der Klappe und für die Wartung gibt es auf der Startseite die Karte **Handbetrieb**. Dort stellst du die Klappe mit dem Schieber oder mit 0, 50 und 100 % und wählst eine Dauer von 15, 30, 60 oder 120 Minuten. Ist die Zeit um, übernimmt wieder die Automatik und die App meldet das. „Verlängern“ startet die Zeit neu.
 
-Der Handbetrieb wirkt nur im **Betrieb**. Im Lauschen stellt deine Automation die Klappe, nutze dort deren Handbetrieb. Beim Wechsel auf Lauschen und bei einem Rückfall endet der Handbetrieb. Die Begrenzung bei Übertemperatur bleibt auch im Handbetrieb aktiv. Der Schalter „Handbetrieb“ der Integration schaltet denselben Handbetrieb.
+Der Handbetrieb wirkt nur im **Betrieb**. Im Lauschen stellt deine Automation die Klappe, nutze dort deren Handbetrieb. Beim Wechsel auf Lauschen und bei einer Störung endet der Handbetrieb. Die Begrenzung bei Übertemperatur bleibt auch im Handbetrieb aktiv. Der Schalter „Handbetrieb“ der Integration schaltet denselben Handbetrieb.
 
 ### Fehler quittieren
 
-Es gibt drei Arten von Fehlern. Bei allen steht die Klappe auf 100 %.
+Es gibt zwei Arten von Fehlern, die du quittierst. Eine **Störung** quittierst du nicht, dort schaltest du die Regelung wieder ein (siehe oben).
 
 | Fehler | Ursache | Ende ohne Zutun |
 |---|---|---|
-| **Störung** | Der Abgasfühler (oder der LUC) liefert keine frischen Werte, siehe Parameter → Sicherheit | sobald wieder frische Werte kommen |
 | **Anheizfehler** | Abbrandtemperatur nicht erreicht oder Feuer nach < 15 min zusammengefallen | nach 90 min Standby, bei Temperaturanstieg wieder Anheizen |
 | **Klappenstörung** | Klappe nimmt keine Befehle an oder folgt der Sollstellung nicht | sobald ein Befehl wieder ankommt bzw. die Stellung wieder passt |
 
-Im **Betrieb** erscheint bei einem Fehler auf der Startseite die Karte **Fehler quittieren**, in Home Assistant gibt es dafür den Knopf „Fehler quittieren“. Behebe zuerst die Ursache und quittiere dann. Ist der Ofen kalt, geht die Steuerung zurück in **Standby**. Ist er noch warm, wechselt sie in die passende Phase, also Ausbrand, Glut oder Abkühlen, nach einer Störung in Anheizen. Eine Störung lässt sich erst quittieren, wenn der Fühler wieder frische Werte liefert. Bis dahin bleibt die Klappe offen. Besteht ein Klappenfehler weiter, meldet er sich nach dem Quittieren wieder.
+Im **Betrieb** erscheint bei einem Fehler auf der Startseite die Karte **Fehler quittieren**, in Home Assistant gibt es dafür den Knopf „Fehler quittieren“. Behebe zuerst die Ursache und quittiere dann. Ist der Ofen kalt, geht die Steuerung zurück in **Standby**. Ist er noch warm, wechselt sie in die passende Phase, also Ausbrand, Glut oder Abkühlen. Besteht ein Klappenfehler weiter, meldet er sich nach dem Quittieren wieder.
 
-Im **Lauschen** führt die Automation in Home Assistant die Phase, die App quittiert dort nichts. Ist die App wegen eines Fehlers auf Lauschen zurückgefallen, schaltest du nach der Behebung den Betrieb wieder ein.
+Im **Lauschen** führt die Automation in Home Assistant die Phase, die App quittiert dort nichts.
 
 ## Voraussetzungen
 
@@ -197,9 +220,10 @@ Was du bei 2.0 beobachten kannst: Sinkt die Dämpfung bei jedem Abbrand auf 30 %
 | Wasser höchstens / Klappe bei heißem Wasser | Schützt den Wasserkreis. Ist das Wasser zu heiß, begrenzt die App die Klappe auf diese Stellung. |
 | Abgasfühler | **LEDA LUC:** Der LUC meldet den Abgaswert nur, wenn er sich ändert. Ein stehender Wert ist deshalb kein Ausfall, solange Druck oder CAN-Alter vom LUC frisch sind. **Eigener Fühler:** Ein eigener Fühler (zum Beispiel ein ESPHome-Thermoelement) meldet regelmäßig. Dann zählt nur sein eigenes Alter, der LUC kann einen toten Fühler nicht mehr überdecken. |
 | Fühler gilt ohne Feuer als stumm nach | Bleibt der Abgaswert ohne Feuer (Standby, Glut, Abkühlen) so lange ohne Meldung, gilt der Fühler als stumm. Ohne Feuer folgt daraus nur dann eine Störung, wenn das Wasser am Ofen steigt. Home Assistant meldet nur geänderte Werte, auch ein lebender Fühler kann in Ruhe mehrere Minuten still wirken. Deshalb nicht unter 300 s. |
-| Fühler gilt bei Feuer als stumm nach | Bei Feuer (Anheizen, Abbrand, Ausbrand) geht die App nach dieser Zeit ohne Meldung in **Störung** und öffnet die Klappe ganz. Kleiner heißt schneller sicher, aber eine falsche Störung wird wahrscheinlicher. Maßgeblich ist die längste Pause, in der der Fühler nichts schickt. Viele ESPHome-Fühler senden nur bei einer Änderung (etwa ab 1 K) und sonst spätestens alle 60 s; fällt die Temperatur langsam, kommt dann nur ein Wert pro Minute. Faustregel: doppelte längste Pause, also 120 s (Vorgabe). Einen Defekt meldet die Rolle „Abgasfühler Fehler“ ohnehin sofort. |
-| Abgasfühler Fehler (Ein-/Ausgänge) | Optionale Rolle für einen Fehlermelder des Fühlers (an = Defekt), zum Beispiel `binary_sensor.…_abgasfuhler_fehler` eines MAX31856. Viele Fühler verwerfen ungültige Messungen, ihr Wert bleibt dann einfach stehen. Ist der Melder an, gilt der Fühler sofort als stumm: Bei Feuer folgt die Störung mit offener Klappe, im Betrieb fällt die App auf Lauschen zurück. |
-| Störung bei ausgefallenem Fühler nach | Ist der Abgasfühler in Home Assistant „nicht verfügbar“ oder „unbekannt“ (Funk weg, Gerät neu gestartet, Thermoelement offen), geht die App nach dieser Zeit in Störung und öffnet die Klappe. Vorgabe 60 s. |
+| Fühler gilt bei Feuer als stumm nach | Bei Feuer (Anheizen, Abbrand, Ausbrand) schaltet die App nach dieser Zeit ohne Meldung die Regelung ab und stellt die Klappe auf die Störstellung. Kleiner heißt schneller sicher, aber eine falsche Störung wird wahrscheinlicher. Maßgeblich ist die längste Pause, in der der Fühler nichts schickt. Viele ESPHome-Fühler senden nur bei einer Änderung (etwa ab 1 K) und sonst spätestens alle 60 s; fällt die Temperatur langsam, kommt dann nur ein Wert pro Minute. Faustregel: dreifache längste Pause, also 180 s (Vorgabe). Einen Defekt meldet die Rolle „Abgasfühler Fehler“ ohnehin sofort. |
+| Abgasfühler Fehler (Ein-/Ausgänge) | Optionale Rolle für einen Fehlermelder des Fühlers (an = Defekt), zum Beispiel `binary_sensor.…_abgasfuhler_fehler` eines MAX31856. Viele Fühler verwerfen ungültige Messungen, ihr Wert bleibt dann einfach stehen. Ein kurzer Wackler wird 3 Minuten überbrückt. Bleibt der Melder bei Feuer an, folgt die Störung. |
+| Störung bei ausgefallenem Fühler nach | Ist der Abgasfühler in Home Assistant „nicht verfügbar“ oder „unbekannt“ (Funk weg, Gerät neu gestartet, Thermoelement offen), schaltet die App nach dieser Zeit die Regelung ab. 3 Minuten überbrückt sie immer, kleinere Werte wirken nicht. |
+| Klappe bei Störung | Feste Stellung, bis du die Regelung wieder einschaltest. Vorgabe 30 %, bei offener Tür 100 %. |
 | Feuer am Wasser erkannt ab | Steigt das Wasser in 10 min so weit, nimmt die App auch ohne Abgasanstieg ein Feuer an. |
 | Wartung endet nach / Klappe in der Wartung / Klappe im Handbetrieb | Feste Stellungen für Reinigung und Handbetrieb. |
 

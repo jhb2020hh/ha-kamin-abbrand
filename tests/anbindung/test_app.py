@@ -169,7 +169,7 @@ def test_takt_getrennt_und_paritaet_gleicht_vor_dem_lauf_ab():
     with_tmp(ablauf)
 
 
-def test_sensor_weg_nach_60_s_durchgehend():
+def test_sensor_weg_erst_nach_dem_ueberbruecken():
     async def ablauf(tmp_path):
         uhr = [1_800_000_000.0]
         async with FakeHa() as ha:
@@ -178,7 +178,7 @@ def test_sensor_weg_nach_60_s_durchgehend():
             async with laufende_app(ha, tmp_path, fabrik, uhr=lambda: uhr[0]):
                 await ha.aendern(E.abgas, "unavailable", zeit=uhr[0])
                 await asyncio.sleep(0.05)
-                uhr[0] += 59
+                uhr[0] += 179
                 await asyncio.sleep(0.05)
                 assert fabrik.instanz(PARITAET).laeufe == []
                 uhr[0] += 1
@@ -396,7 +396,8 @@ def anlage_setzen(ha, abgas="165"):
 
 @asynccontextmanager
 async def betriebs_app(ha, tmp_path, fabrik, **weiteres):
-    weiteres.setdefault("speicher", betrieb_speicher(tmp_path))
+    if "speicher" not in weiteres:
+        weiteres["speicher"] = betrieb_speicher(tmp_path)
     weiteres.setdefault("takt_paritaet_s", 3600.0)
     weiteres.setdefault("takt_neu_s", 0.02)
     app = App(partial(HaClient, TOKEN, ws_url=ha.ws_url, rest_url=ha.rest_url, backoff_start_s=0.01),
@@ -426,7 +427,7 @@ def test_im_lauschen_geht_nie_ein_klappenbefehl_raus(tmp_path):
             async with betriebs_app(ha, tmp_path, fabrik, speicher=s, takt_paritaet_s=0.03) as app:
                 await ha.aendern(E.tuer, "on")
                 await warte_auf(lambda: len(fabrik.instanz(NEU).laeufe) >= 8)
-                assert app.fuehrender_regelstand == PARITAET and not app.client.betrieb_aktiv
+                assert not app.im_betrieb and not app.client.betrieb_aktiv
             assert ha.schaltbefehle() == []
 
     asyncio.run(ablauf())
@@ -483,38 +484,57 @@ def test_einschalten_ohne_bestaetigung_schaltet_nichts(tmp_path):
     asyncio.run(ablauf())
 
 
-async def rueckfall_abwarten(app, ha, s):
-    await warte_auf(lambda: app.rueckfall and not app.client.betrieb_aktiv)
-    assert not app.im_betrieb and s.modus == "lauschen" and not app.client.betrieb_aktiv
-    assert klappenbefehle(ha)[-1] == AUF
-    assert json.loads(s.pfad.read_text())["modus"] == "lauschen"
-    assert app.rueckfall and app.rueckfall["klappe_offen"] is True
+async def stoerung_abwarten(app, ha, s, soll=30):
+    """Regelung aus, Klappe fest, HA-Automation bleibt aus, übersteht einen Neustart."""
+    await warte_auf(lambda: app.stoerung and app.stoerung["klappe_steht"])
+    assert not app.im_betrieb and app.modus == "stoerung" and app.client.betrieb_aktiv
+    assert klappenbefehle(ha)[-1] == ("cover.set_cover_position", {"position": soll, "entity_id": KLAPPE})
+    gespeichert = json.loads(s.pfad.read_text())
+    assert gespeichert["modus"] == "lauschen" and gespeichert["stoerung"]["grund"] == app.stoerung["grund"]
+    assert ("turn_on", AUTOMATION) not in ha.automationsbefehle()
 
 
 @pytest.mark.parametrize("ausnahme", [ValueError("kaputt"), ZeroDivisionError()])
-def test_kernfehler_faehrt_klappe_auf_und_faellt_zurueck(tmp_path, ausnahme):
+def test_dauerhafter_kernfehler_stellt_die_klappe_fest_und_meldet_einmal(tmp_path, ausnahme):
     async def ablauf():
         async with FakeHa() as ha:
             anlage_setzen(ha)
-            fabrik = StubFabrik()
             s = betrieb_speicher(tmp_path)
-            async with betriebs_app(ha, tmp_path, fabrik, speicher=s) as app:
-                await warte_auf(lambda: klappenbefehle(ha))
 
-                def kaputt(_):
-                    raise ausnahme
-                fabrik.instanz(NEU).verhalten = kaputt
-                await rueckfall_abwarten(app, ha, s)
+            def kaputt(_):
+                raise ausnahme
+            async with betriebs_app(ha, tmp_path, StubFabrik(verhalten=kaputt), speicher=s) as app:
+                await stoerung_abwarten(app, ha, s)
+                await asyncio.sleep(0.1)
                 await app.benachrichtiger.abwarten()
-                assert any(d == HANDY and "Zurück auf Lauschen" in k["message"] for d, k in ha.gesendet())
-                anzahl = len(ha.schaltbefehle())
-                await asyncio.sleep(0.08)
-                assert len(ha.schaltbefehle()) == anzahl
+                texte = [k["message"] for d, k in ha.gesendet() if d == HANDY]
+                assert len(texte) == 1 and "Die Klappe steht fest auf 30 %" in texte[0]
+                assert klappenbefehle(ha)[-1][1]["position"] == 30
 
     asyncio.run(ablauf())
 
 
-def test_notimplementederror_im_betrieb_faellt_zurueck(tmp_path):
+def test_einzelner_kernfehler_haelt_die_stellung_und_regelt_weiter(tmp_path):
+    async def ablauf():
+        async with FakeHa() as ha:
+            anlage_setzen(ha)
+            s = betrieb_speicher(tmp_path)
+            versuche = []
+
+            def manchmal(_):
+                versuche.append(1)
+                if len(versuche) in (5, 6, 7):
+                    raise ValueError("kaputt")
+            async with betriebs_app(ha, tmp_path, StubFabrik(verhalten=manchmal), speicher=s, takt_paritaet_s=3600.0) as app:
+                await warte_auf(lambda: len(versuche) > 14)
+                assert app.im_betrieb and app.stoerung is None
+                await app.benachrichtiger.abwarten()
+                assert ha.gesendet() == []
+
+    asyncio.run(ablauf())
+
+
+def test_notimplementederror_im_betrieb_ist_eine_stoerung(tmp_path):
     async def ablauf():
         async with FakeHa() as ha:
             anlage_setzen(ha)
@@ -526,23 +546,29 @@ def test_notimplementederror_im_betrieb_faellt_zurueck(tmp_path):
                 def nicht_da(_):
                     raise NotImplementedError
                 fabrik.instanz(NEU).verhalten = nicht_da
-                await rueckfall_abwarten(app, ha, s)
+                await stoerung_abwarten(app, ha, s)
 
     asyncio.run(ablauf())
 
 
-def test_fehler_im_regellauf_ausserhalb_des_kerns_faellt_zurueck(tmp_path):
+def test_fehler_bei_protokoll_und_statistik_beendet_die_regelung_nicht(tmp_path):
     async def ablauf():
         async with FakeHa() as ha:
             anlage_setzen(ha)
             s = betrieb_speicher(tmp_path)
-            async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s) as app:
+            fabrik = StubFabrik()
+            async with betriebs_app(ha, tmp_path, fabrik, speicher=s, takt_paritaet_s=0.05) as app:
                 await warte_auf(lambda: klappenbefehle(ha))
 
                 def kaputt(*_, **__):
-                    raise RuntimeError("Platte")
-                app.verlauf.schreiben = kaputt
-                await rueckfall_abwarten(app, ha, s)
+                    raise OSError("Platte voll")
+                for ziel, name in ((app.verlauf, "schreiben"), (app, "_buchen"), (app, "_wasser_pruefen"),
+                                   (app, "_status_schreiben"), (app, "_dauer_verfolgen"), (app.schatten, "ergebnis")):
+                    setattr(ziel, name, kaputt)
+                vorher = len(fabrik.instanz(NEU).laeufe)
+                await warte_auf(lambda: len(fabrik.instanz(NEU).laeufe) > vorher + 12)
+                assert app.im_betrieb and app.stoerung is None
+                assert sum("Verlauf fehlgeschlagen" in m["text"] for m in app.meldungen) == 1
 
     asyncio.run(ablauf())
 
@@ -558,16 +584,16 @@ def test_automation_im_betrieb_eingeschaltet_wird_wieder_ausgeschaltet_und_gemel
                 await warte_auf(lambda: ("turn_off", AUTOMATION) in ha.automationsbefehle())
                 await warte_auf(lambda: app.eingaenge.wert(AUTOMATION) == "off")
                 await asyncio.sleep(0.08)
-                assert app.im_betrieb and app.rueckfall is None and s.automation_von_app_aus
+                assert app.im_betrieb and app.stoerung is None
                 assert ha.automationsbefehle() == [("turn_off", AUTOMATION)]
-                assert any("ist im Betrieb eingeschaltet" in m["text"] for m in app.meldungen)
+                assert any("ist eingeschaltet, obwohl" in m["text"] for m in app.meldungen)
                 await app.benachrichtiger.abwarten()
                 assert any(d == HANDY and "wieder aus" in k["message"] for d, k in ha.gesendet())
 
     asyncio.run(ablauf())
 
 
-def test_automation_bleibt_im_betrieb_an_faellt_nach_der_karenz_zurueck(tmp_path):
+def test_automation_bleibt_im_betrieb_an_die_app_regelt_weiter_und_versucht_es_erneut(tmp_path):
     async def ablauf():
         uhr = [time.time()]
         async with FakeHa() as ha:
@@ -579,45 +605,79 @@ def test_automation_bleibt_im_betrieb_an_faellt_nach_der_karenz_zurueck(tmp_path
                 await ha.aendern(AUTOMATION, "on")
                 await warte_auf(lambda: ha.automationsbefehle() == [("turn_off", AUTOMATION)])
                 await asyncio.sleep(0.08)
-                assert app.im_betrieb and ha.automationsbefehle() == [("turn_off", AUTOMATION)]   # nur einmal
+                assert ha.automationsbefehle() == [("turn_off", AUTOMATION)]   # nur einmal je Karenz
                 uhr[0] += 31
-                await rueckfall_abwarten(app, ha, s)
-                assert "eingeschaltet" in app.rueckfall["grund"]
-                # Die App hatte sie ausgeschaltet, also schaltet der Rückfall sie wieder ein.
-                assert ha.automationsbefehle()[-1] == ("turn_on", AUTOMATION) and not s.automation_von_app_aus
+                await warte_auf(lambda: ha.automationsbefehle() == [("turn_off", AUTOMATION)] * 2)
+                assert app.im_betrieb and app.stoerung is None
+                assert sum("ist eingeschaltet, obwohl" in m["text"] for m in app.meldungen) == 1
 
     asyncio.run(ablauf())
 
 
-@pytest.mark.parametrize("eid, wert", [(KLAPPE, "unavailable"), (E.abgas, "unavailable"), (AUTOMATION, "unknown")])
-def test_kurzer_ausfall_wird_ausgehalten_laengerer_faellt_zurueck(tmp_path, eid, wert):
+@pytest.mark.parametrize("eid", [KLAPPE, E.abgas])
+def test_kurzer_ausfall_wird_ausgehalten_laengerer_ist_eine_stoerung(tmp_path, eid):
     async def ablauf():
         uhr = [time.time()]
         async with FakeHa() as ha:
             anlage_setzen(ha)
             s = betrieb_speicher(tmp_path)
-            async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s, uhr=lambda: uhr[0], karenz_s=30.0) as app:
+            async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s, uhr=lambda: uhr[0]) as app:
                 await warte_auf(lambda: klappenbefehle(ha))
-                await ha.aendern(eid, wert, zeit=uhr[0])
+                uhr[0] += 200                       # Schonfrist nach dem Start vorbei
+                await ha.aendern(E.abgas, "166", zeit=uhr[0])
+                await ha.aendern(eid, "unavailable", zeit=uhr[0])
+                await asyncio.sleep(0.08)
+                uhr[0] += 170
                 await asyncio.sleep(0.08)
                 assert app.im_betrieb
-                uhr[0] += 31
-                await rueckfall_abwarten(app, ha, s)
+                uhr[0] += 20
+                await stoerung_abwarten(app, ha, s)
 
     asyncio.run(ablauf())
 
 
-def test_verbindung_lange_weg_faellt_beim_wiederverbinden_zurueck(tmp_path):
+def test_automation_nicht_lesbar_ist_keine_stoerung(tmp_path):
+    async def ablauf():
+        async with FakeHa() as ha:
+            anlage_setzen(ha)
+            s = betrieb_speicher(tmp_path)
+            async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s, karenz_s=0.0) as app:
+                await warte_auf(lambda: klappenbefehle(ha))
+                await ha.aendern(AUTOMATION, "unknown")
+                await asyncio.sleep(0.1)
+                assert app.im_betrieb and app.stoerung is None
+
+    asyncio.run(ablauf())
+
+
+def test_verbindung_lange_weg_regelt_danach_weiter(tmp_path):
+    """11.12.2026: Home Assistant war 310 s weg, die App gab auf und die alte Automation schloss die Klappe."""
     async def ablauf():
         uhr = [time.time()]
         async with FakeHa() as ha:
             anlage_setzen(ha)
             s = betrieb_speicher(tmp_path)
-            async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s, uhr=lambda: uhr[0], karenz_s=30.0) as app:
+            fabrik = StubFabrik()
+            async with betriebs_app(ha, tmp_path, fabrik, speicher=s, uhr=lambda: uhr[0]) as app:
                 await warte_auf(lambda: klappenbefehle(ha))
-                # Wie nach einer langen Lücke: Der echte Abbruch verbindet im Test zu schnell wieder.
-                app._getrennt_seit = uhr[0] - 45
-                await rueckfall_abwarten(app, ha, s)
+                app._getrennt_seit = uhr[0]
+                uhr[0] += 310
+                ha.setzen(E.abgas, "unavailable", zeit=uhr[0])      # Fühler kommt erst nach HA zurück
+                await ha.abbrechen()
+                await warte_auf(lambda: app._schonfrist_bis > uhr[0] + 100)
+                await asyncio.sleep(0.05)
+                laeufe = len(fabrik.instanz(NEU).laeufe)
+                await asyncio.sleep(0.05)
+                assert len(fabrik.instanz(NEU).laeufe) == laeufe    # wartet, statt eine Störung zu rechnen
+                uhr[0] += 60
+                await ha.aendern(E.abgas, "200", zeit=uhr[0])
+                await warte_auf(lambda: len(fabrik.instanz(NEU).laeufe) > laeufe)
+                uhr[0] += 130
+                await ha.aendern(E.abgas, "201", zeit=uhr[0])
+                await asyncio.sleep(0.05)
+                assert app.im_betrieb and app.stoerung is None and ha.automationsbefehle() == []
+                await app.benachrichtiger.abwarten()
+                assert ha.gesendet() == []
 
     asyncio.run(ablauf())
 
@@ -637,21 +697,102 @@ def test_kurze_trennung_bleibt_im_betrieb_und_sendet_nach_dem_wiederverbinden_ne
     asyncio.run(ablauf())
 
 
-def test_klappe_nicht_erreichbar_beim_rueckfall_wird_nachgeholt_und_dann_gesperrt(tmp_path):
+def test_klappe_nicht_erreichbar_bei_stoerung_wird_gemeldet_und_nachgeholt(tmp_path):
     async def ablauf():
         async with FakeHa() as ha:
             anlage_setzen(ha)
             s = betrieb_speicher(tmp_path)
-            async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s, karenz_s=0.0) as app:
+            async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s) as app:
                 await warte_auf(lambda: klappenbefehle(ha))
                 ha.dienst_status = 500
-                await ha.aendern(AUTOMATION, "on")
-                await warte_auf(lambda: app.rueckfall)
-                assert s.modus == "lauschen" and app.client.betrieb_aktiv and app.rueckfall["klappe_offen"] is False
+
+                async def ausloesen():
+                    await app._stoerung_ausloesen("Testgrund.")
+                await app._ins_warteschlange(ausloesen)
+                assert app.modus == "stoerung" and app.stoerung["klappe_steht"] is False
+                await app.benachrichtiger.abwarten()
+                assert any("NICHT stellen" in k["message"] for _, k in ha.gesendet())
                 ha.dienst_status = None
+                await stoerung_abwarten(app, ha, s)
+
+    asyncio.run(ablauf())
+
+
+def test_stoerung_tuer_neustart_und_wiedereinschalten(tmp_path):
+    async def ablauf():
+        async with FakeHa() as ha:
+            anlage_setzen(ha)
+            s = betrieb_speicher(tmp_path)
+            async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s) as app:
+                await warte_auf(lambda: klappenbefehle(ha))
+
+                async def ausloesen():
+                    await app._stoerung_ausloesen("Testgrund.")
+                await app._ins_warteschlange(ausloesen)
+                await stoerung_abwarten(app, ha, s)
+                # Offene Tür: Rauch muss abziehen.
                 await ha.aendern(E.tuer, "on")
-                await warte_auf(lambda: not app.client.betrieb_aktiv)
-                assert klappenbefehle(ha)[-1] == AUF and app.rueckfall["klappe_offen"] is True
+                await warte_auf(lambda: klappenbefehle(ha)[-1] == AUF)
+                await ha.aendern(E.tuer, "off")
+                await warte_auf(lambda: klappenbefehle(ha)[-1][1]["position"] == 30)
+                # Die alte Automation kommt auch jetzt nicht dazwischen.
+                await ha.aendern(AUTOMATION, "on")
+                await warte_auf(lambda: ha.automationsbefehle()[-1:] == [("turn_off", AUTOMATION)])
+            neu = Speicher(s.pfad)
+            async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=neu) as app:
+                await stoerung_abwarten(app, ha, neu)
+                assert app.stoerung["grund"] == "Testgrund."
+                status = ansicht.status(app)
+                assert status["modus"] == "stoerung" and "Regelung ist aus" in status["satz"]
+                await warte_auf(lambda: NEU in app.letzte)
+                assert await app.betrieb_anfordern(BESTAETIGT, VERSION) == []
+                assert app.im_betrieb and app.stoerung is None and Speicher(s.pfad).stoerung is None
+
+    asyncio.run(ablauf())
+
+
+def test_lauschen_bei_ausgeschalteter_automation_zeigt_die_eigene_phase(tmp_path):
+    """Der Helfer der Automation stand auf Standby, der Ofen brannte: „Der Ofen ist aus“ war falsch."""
+    async def ablauf():
+        async with FakeHa() as ha:
+            anlage_setzen(ha)
+            helfer_setzen(ha, phase="Standby", klappe="0")
+            s = betrieb_speicher(tmp_path, modus="lauschen")
+            async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s) as app:
+                await warte_auf(lambda: NEU in app.letzte)
+                assert ansicht.status(app)["quelle"] == "app"
+                await ha.aendern(AUTOMATION, "on")
+                await warte_auf(lambda: app.eingaenge.wert(AUTOMATION) == "on")
+                assert ansicht.status(app)["quelle"] == "automation"
+
+    asyncio.run(ablauf())
+
+
+def test_stehender_wert_wird_durch_nachfrage_als_lebend_erkannt(tmp_path):
+    """Home Assistant meldet gleiche Werte nicht. Ohne Nachfrage sähe ein gesunder Fühler stumm aus."""
+    async def ablauf():
+        uhr = [time.time()]
+        async with FakeHa() as ha:
+            anlage_setzen(ha)
+            s = betrieb_speicher(tmp_path)
+            fabrik = StubFabrik()
+            async with betriebs_app(ha, tmp_path, fabrik, speicher=s, uhr=lambda: uhr[0]) as app:
+                await warte_auf(lambda: klappenbefehle(ha))
+                ha.gemeldet[E.abgas] = uhr[0] + 290
+                uhr[0] += 300
+                await warte_auf(lambda: app.eingaenge.eintrag(E.abgas).gemeldet == ha.gemeldet[E.abgas])
+                laeufe = len(fabrik.instanz(NEU).laeufe)
+                await warte_auf(lambda: len(fabrik.instanz(NEU).laeufe) > laeufe + 2)
+                assert fabrik.instanz(NEU).laeufe[-1].t_alter_s <= 11 and app.im_betrieb
+                neustarts = lambda: [m for m in app.meldungen if "neu gestartet" in m["text"]]      # noqa: E731
+                assert neustarts() == []        # Der lebende Fühler bleibt in Ruhe.
+                # Meldet er wirklich nichts mehr, startet die App ihn neu. Der Stub-Kern drückt den Knopf auch
+                # selbst, deshalb zählt der zusätzliche Befehl.
+                vorher = sum(d == "button.press" for d, _ in ha.schaltbefehle())
+                uhr[0] += 100
+                await warte_auf(neustarts)
+                await warte_auf(lambda: sum(d == "button.press" for d, _ in ha.schaltbefehle()) > vorher)
+                assert len(neustarts()) == 1
 
     asyncio.run(ablauf())
 
@@ -790,16 +931,17 @@ def test_gesicherter_zustand_ohne_datei_und_mit_unsinn():
     assert zustand_laden(Path("/gibt/es/nicht.json"), 1.0) is None
 
 
-def test_neustart_ohne_gueltige_bedingungen_faellt_zurueck(tmp_path):
+def test_neustart_ohne_gueltige_bedingungen_ist_eine_stoerung(tmp_path):
     async def ablauf():
         async with FakeHa() as ha:
             anlage_setzen(ha)
             ha.setzen(KLAPPE, "unavailable")
             s = betrieb_speicher(tmp_path)
             async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s, karenz_s=0.0) as app:
-                await warte_auf(lambda: app.rueckfall)
+                await warte_auf(lambda: app.im_betrieb and app._schonfrist_bis > 0)
+                app._schonfrist_bis = 0.0           # die Klappe bleibt auch nach der Schonfrist weg
+                await warte_auf(lambda: app.stoerung)
                 assert not app.im_betrieb and s.modus == "lauschen"
-                assert len(klappenbefehle(ha)) <= 3
 
     asyncio.run(ablauf())
 
@@ -813,20 +955,20 @@ def test_neustart_im_betrieb_schaltet_eine_eingeschaltete_automation_wieder_aus(
             async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s, karenz_s=3600.0) as app:
                 await warte_auf(lambda: ("turn_off", AUTOMATION) in ha.automationsbefehle())
                 await warte_auf(lambda: klappenbefehle(ha))
-                assert app.im_betrieb and s.automation_von_app_aus and ha.zustaende[AUTOMATION]["state"] == "off"
+                assert app.im_betrieb and ha.zustaende[AUTOMATION]["state"] == "off"
                 assert ("turn_on", AUTOMATION) not in ha.automationsbefehle()
 
     asyncio.run(ablauf())
 
 
-def test_neustart_ohne_bestaetigung_faellt_zurueck(tmp_path):
+def test_neustart_ohne_bestaetigung_ist_eine_stoerung(tmp_path):
     async def ablauf():
         async with FakeHa() as ha:
             anlage_setzen(ha)
             s = betrieb_speicher(tmp_path)
             s.daten["betrieb_bestaetigung"] = {}
             async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s) as app:
-                await rueckfall_abwarten(app, ha, s)
+                await stoerung_abwarten(app, ha, s)
 
     asyncio.run(ablauf())
 
@@ -1019,7 +1161,7 @@ def test_lauschen_beendet_den_handbetrieb(tmp_path):
             s = betrieb_speicher(tmp_path)
             async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s) as app:
                 app.hand_setzen(True, 60)
-                await app._betrieb_verlassen()
+                assert await app.lauschen_anfordern() is True
                 assert s.hand_bis is None and not app.hand_aktiv(app._uhr())
 
     asyncio.run(ablauf())
@@ -1045,16 +1187,15 @@ KLAPPE_HELFER = "input_number.kamin_abbrand_klappe_soll"
 
 
 async def betrieb_mit_automation(app, ha, s):
-    """Lauschen mit eingeschalteter Automation, dann auf Betrieb: Die App schaltet sie aus und merkt sich das."""
+    """Lauschen mit eingeschalteter Automation, dann auf Betrieb: Die App schaltet sie aus."""
     await ha.aendern(AUTOMATION, "on")
     await warte_auf(lambda: app.eingaenge.wert(AUTOMATION) == "on" and NEU in app.letzte)
     assert await app.betrieb_anfordern(BESTAETIGT, VERSION) == []
     assert app.im_betrieb and ha.automationsbefehle() == [("turn_off", AUTOMATION)]
-    assert app.eingaenge.wert(AUTOMATION) == "off" and s.automation_von_app_aus
-    assert json.loads(s.pfad.read_text())["automation_von_app_aus"] is True
+    assert app.eingaenge.wert(AUTOMATION) == "off"
 
 
-def test_wechsel_auf_betrieb_schaltet_die_automation_aus_und_lauschen_wieder_an(tmp_path):
+def test_wechsel_auf_betrieb_schaltet_die_automation_aus_und_sie_bleibt_aus(tmp_path):
     async def ablauf():
         async with FakeHa() as ha:
             anlage_setzen(ha)
@@ -1065,13 +1206,7 @@ def test_wechsel_auf_betrieb_schaltet_die_automation_aus_und_lauschen_wieder_an(
                 await asyncio.sleep(0.08)
                 assert app.im_betrieb and app.meldungen and ha.automationsbefehle() == [("turn_off", AUTOMATION)]
                 assert await app.lauschen_anfordern() is True
-                assert ha.automationsbefehle() == [("turn_off", AUTOMATION), ("turn_on", AUTOMATION)]
-                # Erst die Klappe auf, dann die Automation an.
-                pfade = [p for _, p, _ in ha.rest_anfragen]
-                letzte_klappe = max(i for i, p in enumerate(pfade) if "set_cover_position" in p)
-                assert letzte_klappe < pfade.index("/core/api/services/automation/turn_on")
-                assert not s.automation_von_app_aus and json.loads(s.pfad.read_text())["automation_von_app_aus"] is False
-                await warte_auf(lambda: app.eingaenge.wert(AUTOMATION) == "on")
+                assert ha.automationsbefehle() == [("turn_off", AUTOMATION)] and klappenbefehle(ha)[-1] == AUF
 
     asyncio.run(ablauf())
 
@@ -1088,7 +1223,6 @@ def test_automation_laesst_sich_nicht_ausschalten_dann_kein_betrieb(tmp_path):
                 with pytest.raises(EinstellungsFehler, match="automation.steuerung ließ sich nicht ausschalten"):
                     await app.betrieb_anfordern(BESTAETIGT, VERSION)
                 assert not app.im_betrieb and s.modus == "lauschen" and not app.client.betrieb_aktiv
-                assert not s.automation_von_app_aus
                 # Nicht halb aus stehen lassen: Sie wird zurückgeschaltet, eine Klappe wird nie gestellt.
                 assert ha.automationsbefehle() == [("turn_off", AUTOMATION), ("turn_on", AUTOMATION)]
                 assert klappenbefehle(ha) == []
@@ -1096,82 +1230,35 @@ def test_automation_laesst_sich_nicht_ausschalten_dann_kein_betrieb(tmp_path):
     asyncio.run(ablauf())
 
 
-@pytest.mark.parametrize("stoerung", ["kern", "verbindung"])
-def test_rueckfall_schaltet_die_automation_wieder_ein(tmp_path, stoerung):
-    async def ablauf():
-        async with FakeHa() as ha:
-            anlage_setzen(ha)
-            fabrik = StubFabrik()
-            s = betrieb_speicher(tmp_path, modus="lauschen")
-            async with betriebs_app(ha, tmp_path, fabrik, speicher=s) as app:
-                await betrieb_mit_automation(app, ha, s)
-                await warte_auf(lambda: klappenbefehle(ha))
-                if stoerung == "kern":
-                    def kaputt(_):
-                        raise RuntimeError("Kern kaputt")
-                    fabrik.instanz(NEU).verhalten = kaputt
-                else:
-                    app._getrennt_seit = time.time() - 45
-                await rueckfall_abwarten(app, ha, s)
-                assert ha.automationsbefehle()[-1] == ("turn_on", AUTOMATION) and not s.automation_von_app_aus
-
-    asyncio.run(ablauf())
-
-
-def test_einschalten_scheitert_beim_rueckfall_wird_gemeldet_und_beim_naechsten_verbinden_nachgeholt(tmp_path):
-    async def ablauf():
-        async with FakeHa() as ha:
-            anlage_setzen(ha)
-            fabrik = StubFabrik()
-            s = betrieb_speicher(tmp_path, modus="lauschen")
-            async with betriebs_app(ha, tmp_path, fabrik, speicher=s) as app:
-                await betrieb_mit_automation(app, ha, s)
-                await warte_auf(lambda: klappenbefehle(ha))
-                echt = app.client.automation_schalten
-
-                async def kaputt(*_):
-                    raise RuntimeError("HA weg")
-                app.client.automation_schalten = kaputt
-
-                def kern_kaputt(_):
-                    raise RuntimeError("Kern kaputt")
-                fabrik.instanz(NEU).verhalten = kern_kaputt
-                await rueckfall_abwarten(app, ha, s)     # Der Rückfall geht trotzdem durch.
-                assert s.automation_von_app_aus
-                await app.benachrichtiger.abwarten()
-                assert any("nicht wieder einschalten" in k["message"] for _, k in ha.gesendet())
-                app.client.automation_schalten = echt
-                await ha.abbrechen()
-                await warte_auf(lambda: ("turn_on", AUTOMATION) in ha.automationsbefehle())
-                await warte_auf(lambda: not s.automation_von_app_aus)
-
-    asyncio.run(ablauf())
-
-
-def test_neustart_im_lauschen_mit_merker_schaltet_die_automation_ein(tmp_path):
+def test_stoerung_und_lauschen_schalten_die_automation_nicht_wieder_ein(tmp_path):
+    """Sie rechnet mit einem anderen Fühler und schloss die Klappe mehrfach bei Feuer."""
     async def ablauf():
         async with FakeHa() as ha:
             anlage_setzen(ha)
             s = betrieb_speicher(tmp_path, modus="lauschen")
-            s.automation_merken(True)        # Absturz im Betrieb, der Modus stand schon auf Lauschen
             async with betriebs_app(ha, tmp_path, StubFabrik(), speicher=s) as app:
-                await warte_auf(lambda: ha.automationsbefehle() == [("turn_on", AUTOMATION)])
-                await warte_auf(lambda: not s.automation_von_app_aus)
-                assert not app.im_betrieb and Speicher(s.pfad).automation_von_app_aus is False
+                await betrieb_mit_automation(app, ha, s)
+
+                async def ausloesen():
+                    await app._stoerung_ausloesen("Testgrund.")
+                await app._ins_warteschlange(ausloesen)
+                await stoerung_abwarten(app, ha, s)
+                assert await app.lauschen_anfordern() is True
+                assert app.modus == "lauschen" and klappenbefehle(ha)[-1] == AUF and not app.client.betrieb_aktiv
+                assert ("turn_on", AUTOMATION) not in ha.automationsbefehle()
 
     asyncio.run(ablauf())
 
 
-def test_neustart_im_betrieb_mit_merker_laesst_die_automation_aus(tmp_path):
+def test_neustart_im_betrieb_laesst_die_automation_aus(tmp_path):
     async def ablauf():
         async with FakeHa() as ha:
             anlage_setzen(ha)
             s = betrieb_speicher(tmp_path)
-            s.automation_merken(True)
             fabrik = StubFabrik()
             async with betriebs_app(ha, tmp_path, fabrik, speicher=s) as app:
                 await warte_auf(lambda: klappenbefehle(ha) and len(fabrik.instanz(NEU).laeufe) >= 3)
-                assert app.im_betrieb and s.automation_von_app_aus and ha.automationsbefehle() == []
+                assert app.im_betrieb and ha.automationsbefehle() == []
 
     asyncio.run(ablauf())
 
@@ -1188,7 +1275,7 @@ def test_ohne_zugewiesene_automation_wie_bisher(tmp_path):
                 assert await app.betrieb_anfordern(BESTAETIGT, VERSION) == []
                 await warte_auf(lambda: klappenbefehle(ha))
                 assert await app.lauschen_anfordern() is True
-            assert ha.automationsbefehle() == [] and not s.automation_von_app_aus
+            assert ha.automationsbefehle() == []
             assert all(not d.startswith("automation.") for d, _ in ha.schaltbefehle())
 
     asyncio.run(ablauf())
@@ -1213,7 +1300,7 @@ def test_fremdes_schreiben_auf_klappe_soll_wird_sofort_ueberschrieben_und_einmal
                 await ha.aendern(E.tuer, "on")
                 await warte_auf(lambda: helfer_befehle(ha))
                 soll = helfer_befehle(ha)[-1]
-                assert app.ausgaenge.gesendet == soll
+                await warte_auf(lambda: app.ausgaenge.gesendet == soll)     # Die Antwort kommt nach dem Befehl.
                 # Das eigene Echo zählt nicht.
                 await ha.aendern(KLAPPE_HELFER, f"{soll:.1f}")
                 await asyncio.sleep(0.05)

@@ -98,7 +98,7 @@ class Parameter:
     # Abgasfühler (nur Regelstand neu): 1 = LEDA LUC, meldet nur Änderungen, Druck aus demselben Gerät;
     # 2 = eigener Fühler, meldet regelmäßig. Dann zählt nur das Alter des Abgaswerts.
     fuehler_art: float = 1
-    fuehler_timeout_feuer: float = 120  # s, stumm bei Feuer
+    fuehler_timeout_feuer: float = 180  # s, stumm bei Feuer
     fuehler_ausfall: float = 60         # s unavailable/unknown bis zur Störung
     feuer_twt_anstieg: float = 3        # K in 10 min
     # Brennstoff Briketts (nur Regelstand neu, nur in der App, ohne Live-Helfer). Herleitung in Issue #3.
@@ -119,6 +119,8 @@ class Parameter:
     regler2_vorhaltung_steigend: float = 0.25   # %·min/K, Abgas steigt über dem Ziel weiter: Klappe zu
     # Nachlegen im Abbrand (Issue #4, nur Regelstand neu): Kürzere Türöffnungen zählen nur als Schauen.
     tuer_nachlegen_min_s: float = 10            # s
+    # Feste Stellung nach einer Störung, bis die Regelung von Hand wieder eingeschaltet wird (nur App).
+    klappe_stoerung: float = 30                 # %
 
     @classmethod
     def feldnamen(cls) -> tuple[str, ...]:
@@ -194,7 +196,7 @@ NUR_APP_FELDER = frozenset({
     "regelstrategie", "regler2_verstaerkung", "regler2_nachstellzeit",
     "regler2_vorhaltung_fallend", "regler2_vorhaltung_steigend",
     "fuehler_art", "fuehler_timeout_feuer", "fuehler_ausfall",
-    "tuer_nachlegen_min_s",
+    "tuer_nachlegen_min_s", "klappe_stoerung",
 })
 
 

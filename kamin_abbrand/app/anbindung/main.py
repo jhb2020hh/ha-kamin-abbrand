@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 import json
 from collections import deque
 from datetime import datetime
@@ -21,16 +22,17 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from anbindung.anlagenprofil import PUMPE_ROLLEN, pumpe_laeuft, rolle_passt, zaehler_entitaeten, zaehler_nach_kwh
-from anbindung.ansicht import NACHLEGEN_TEXT, NACHLEGEN_TEXT_BRIKETTS, QUITTIEREN_LAUSCHEN_TEXT, nachlegen_moeglich
+from anbindung.ansicht import NACHLEGEN_TEXT, NACHLEGEN_TEXT_BRIKETTS, QUITTIEREN_LAUSCHEN_TEXT, QUITTIEREN_STOERUNG_TEXT, nachlegen_moeglich
 from anbindung.ansicht import amortisation_zeigen as ansicht_amortisation
 from anbindung.ausgaenge import Ausgaenge, NEUSTART, zugewiesene_ausgaenge
 from anbindung.benachrichtigung import Benachrichtiger
 from anbindung import einmessen as einmess
+from anbindung import fuehlerschutz
 from anbindung.betrieb import Punkt, offene_punkte, zustand_laden, zustand_sichern
 from anbindung.bereitstellung import integration_bereitstellen
 from anbindung.buchfuehrung import Buchfuehrung, Messung
 from anbindung.eingaenge import Eingaenge, Entitaeten, als_zahl
-from anbindung.einstellungen import AUSGANG, BETRIEB, LAUSCHEN, ROLLEN, ZUSATZ_ROLLEN, EinstellungsFehler, Speicher
+from anbindung.einstellungen import AUSGANG, BETRIEB, LAUSCHEN, ROLLEN, STOERSTELLUNG, ZUSATZ_ROLLEN, EinstellungsFehler, Speicher
 from anbindung.ha_client import HaClient, VerbindungWeg
 from anbindung.schatten import (
     STATUS_FEHLER,
@@ -49,9 +51,9 @@ from kern import abbrand_dauer
 from kern.wirtschaft import energie_nach_kwh, leistung_nach_kw
 from kern.einmessen import FERTIG, FEUER, KALT, KEIN_FEUER, NACHLEGEN, Ereignis
 from kern.phasen import TITEL_ANHEIZFEHLER, TITEL_STOERUNG, ZURUECK_IN_ABBRAND, nachlegen_im_abbrand
-from kern.signale import t_gueltig
+from kern.signale import FUEHLER_EIGEN, t_gueltig
 from kern.typen import (ABBRAND, ABKUEHLEN, AKTION_BRENNSTOFF_HOLZ, ANHEIZEN, ANHEIZFEHLER, AUSBRAND, BRIKETTS, GLUT, HOLZ,
-                        NEU, PARITAET, QUITTIEREN, SENSOR_WEG, STANDBY, STOERUNG, TICK, Parameter, Zustand)
+                        NEU, PARITAET, QUITTIEREN, SENSOR_WEG, STANDBY, STOERUNG, TICK, WARTUNG, Parameter, Zustand)
 
 log = logging.getLogger("kamin_abbrand")
 
@@ -73,13 +75,23 @@ EINSTELLUNGEN_PFAD = Path("/config/einstellungen.json")
 START_OHNE_HELFER_NACH_S = 60.0
 _WECHSEL = "_wechsel"
 _AUFTRAG = "_auftrag"
-_AUTOMATION = "_automation"         # Konkurrierende Automation abgleichen: im Betrieb aus, sonst nach Merker wieder an
+_AUTOMATION = "_automation"         # Konkurrierende Automation abgleichen: aus, solange die App die Klappe hält
 _KLAPPE_FREMD = "_klappe_fremd"     # Jemand anderes hat Klappe Soll beschrieben: einmal neu senden
-# Wie lange eine vorübergehende Bedingung fehlen darf, bevor die App zurückfällt.
-# Eine kurze Funkpause soll nicht jedes Mal den Betrieb beenden; danach gilt Klappe 100 %.
-BEDINGUNG_KARENZ_S = 30.0
+# Wie lange eine vorübergehende Bedingung fehlen darf, bevor sie als Störung gilt.
+# Eine kurze Funkpause soll nicht jedes Mal den Betrieb beenden; danach gilt die Störstellung.
+BEDINGUNG_KARENZ_S = 180.0
+TRENNUNG_LANG_S = 30.0          # Ab dieser Lücke gilt danach die Schonfrist
+LAUF_FEHLER_MAX = 6             # Fehler in Folge (30 s im 5-s-Takt), bis die Regelung als gestört gilt
+KERN_NEU_NACH = 2               # Nach so vielen Fehlern rechnet der Kern aus dem gesicherten Zustand neu
+NACHFRAGEN_AB_S = 40.0          # Wert steht so lange: nachfragen, ob der Fühler noch meldet
+NACHFRAGEN_ALLE_S = 15.0
+NEUSTART_NACH_S = 60.0          # Fühler so lange weg: neu starten, bevor es eine Störung wird
+NEUSTART_ABSTAND_S = 600.0
 SICHER_TIMEOUT_S = 6.0          # Der Supervisor beendet nach 10 s hart
-RUECKFALL_OEFFNEN_S = 600.0     # So lange versucht die App nach einem Rückfall noch, die Klappe zu öffnen
+OEFFNEN_NACHHOLEN_S = 600.0     # So lange versucht die App nach dem Wechsel auf Lauschen noch, die Klappe zu öffnen
+# Nach einer längeren Trennung (Neustart von HA) melden sich Fühler und Klappe erst nach und nach zurück.
+SCHONFRIST_S = 180.0
+KALT_WARTEN_S = 1800.0          # Fühler bei kaltem Ofen weg (WLAN, Update): so lange abwarten, erst dann melden
 EINMESS_FEHLER_MAX = 3          # Fehler in Folge beim Einmessen, dann übernimmt die Automatik
 AUFTRAG_TIMEOUT_S = 20.0
 ZUSTAND_SICHERN_S = 30.0
@@ -193,7 +205,18 @@ class App:
         self._getrennt_seit: Optional[float] = None
         self._oeffnen_bis: Optional[float] = None
         self._zustand_gesichert = 0.0
-        self.rueckfall: Optional[dict] = None
+        # Störung: Die Regelung ist aus, die Klappe steht fest, bis jemand sie wieder einschaltet.
+        self.stoerung: Optional[dict] = None
+        self._schonfrist_bis = 0.0
+        self.messwertschutz = fuehlerschutz.Messwertschutz()
+        self.fuehlerpruefung = fuehlerschutz.Fuehlerpruefung(
+            speicher.pfad.parent / "fuehlerpruefung.json" if speicher is not None else None)
+        self._soll: Optional[float] = None          # letzte Stellung, gilt über Lücken und Rechenfehler hinweg
+        self._lauf_fehler = 0
+        self._kalt_ohne_fuehler_seit: Optional[float] = None
+        self._neben_fehler: set[str] = set()
+        self._nachgefragt = 0.0
+        self._fuehler_neustart_zeit = 0.0
         self._warteschlange: asyncio.Queue[tuple[str, tuple]] = asyncio.Queue()
         self.einmess_ablage: Optional[einmess.Ablage] = (
             einmess.Ablage(speicher.pfad.parent / einmess.ORDNER) if speicher is not None else None)
@@ -213,6 +236,10 @@ class App:
             # Der gespeicherte Modus gilt erst nach der Prüfung im ersten Lauf (_betrieb_pruefen).
             log.warning("Neustart im Betrieb, die Bedingungen werden erneut geprüft")
             self._betrieb_aufnehmen()
+        elif speicher is not None and speicher.stoerung is not None:
+            log.warning("Neustart mit offener Störung, die Klappe bleibt in der Störstellung: %s", speicher.stoerung["grund"])
+            self.stoerung = dict(speicher.stoerung, klappe_steht=False)
+            self.client.betrieb_freigeben(zugewiesene_ausgaenge(speicher.rollen))
 
     # ---- Rückrufe des Clients -----------------------------------------
 
@@ -223,13 +250,16 @@ class App:
         self.ausgaenge.vergessen()
         if self._erster_kontakt is None:
             self._erster_kontakt = jetzt
+            if self._betrieb:
+                # Neustart des ganzen Rechners: Fühler und Klappe melden sich erst nach und nach.
+                self._schonfrist_bis = jetzt + SCHONFRIST_S
         if not self._uebernommen:
             self._uebernehmen(jetzt)
         await self.schatten.status(
             STATUS_START if self._uebernommen else STATUS_WARTET, jetzt
         )
-        if self._automation_eid() and (self._betrieb or self.speicher.automation_von_app_aus):
-            # Nach dem Start oder einer Lücke: im Betrieb muss sie aus sein, im Lauschen wieder an.
+        if self._automation_eid() and self.haelt_klappe:
+            # Nach dem Start oder einer Lücke: Solange die App die Klappe hält, muss sie aus sein.
             self._warteschlange.put_nowait((_AUTOMATION, ()))
 
     async def _bei_ereignis(self, daten: dict) -> None:
@@ -237,7 +267,7 @@ class App:
         ausloeser_liste = self.eingaenge.ereignis(daten, self._uhr())
         self._klappe_fremd_pruefen(daten)
         eid = daten.get("entity_id")
-        if (self._betrieb and eid and eid == self._automation_eid()
+        if (self.haelt_klappe and eid and eid == self._automation_eid()
                 and (daten.get("new_state") or {}).get("state") == "on"):
             self._warteschlange.put_nowait((_AUTOMATION, ()))
         for ausloeser in ausloeser_liste:
@@ -250,7 +280,7 @@ class App:
 
     def _uebernehmen(self, jetzt: float) -> None:
         """Einmalig beim ersten Start. Nach einem Reconnect rechnen die Instanzen weiter."""
-        if self._betrieb:
+        if self.haelt_klappe:
             self._im_betrieb_uebernehmen(jetzt)
             return
         if self.eingaenge.startzustand(jetzt) is None:
@@ -303,8 +333,20 @@ class App:
 
     @property
     def fuehrender_regelstand(self) -> str:
-        """Nur dieser Regelstand löst Nachrichten aus: im Betrieb `neu`, sonst `paritaet`."""
-        return NEU if self._betrieb else PARITAET
+        """Nur dieser Regelstand löst Nachrichten aus: `neu`, außer die Live-Automation führt."""
+        return NEU if self.app_fuehrt else PARITAET
+
+    @property
+    def haelt_klappe(self) -> bool:
+        """Im Betrieb geregelt oder nach einer Störung in fester Stellung."""
+        return self._betrieb or self.stoerung is not None
+
+    @property
+    def app_fuehrt(self) -> bool:
+        """False, solange die Helfer der Live-Automation zeigen, was der Ofen tut. Ist die zugewiesene Automation
+        ausgeschaltet, stehen sie still: Dann gälte „Standby“ auch bei vollem Feuer."""
+        eid = self._automation_eid()
+        return self.haelt_klappe or bool(eid and self.eingaenge.wert(eid) == "off")
 
     @property
     def im_betrieb(self) -> bool:
@@ -312,7 +354,7 @@ class App:
 
     @property
     def modus(self) -> str:
-        return BETRIEB if self._betrieb else LAUSCHEN
+        return BETRIEB if self._betrieb else STOERSTELLUNG if self.stoerung is not None else LAUSCHEN
 
     @property
     def anlaufschutz(self) -> bool:
@@ -350,6 +392,10 @@ class App:
         eigene = self.speicher.parameter_neu if self.speicher else {}
         for feld in Parameter.feldnamen():
             setattr(self.parameter_neu, feld, eigene.get(feld, getattr(self.eingaenge.parameter, feld)))
+        ent = self.eingaenge.ent
+        if self.speicher is not None and "fuehler_art" not in eigene and ent.abgas and not ent.can_alter and "luc" not in ent.abgas:
+            # Nicht gewählt und der Fühler gehört nicht zum LUC: Dessen Druck darf einen toten Fühler nicht verdecken.
+            self.parameter_neu.fuehler_art = FUEHLER_EIGEN
 
     def tuerkontakt_vorhanden(self) -> bool:
         return self.speicher.tuerkontakt_vorhanden if self.speicher else True
@@ -387,6 +433,10 @@ class App:
         if self.buchfuehrung is not None:
             # Ein Zähler, der nicht mehr gelesen wird, beginnt bei erneuter Zuweisung neu.
             self.buchfuehrung.verwaiste_zaehler_entfernen({"waerme"} | {f"energie:{k}" for k in self._messung().energie_kwh})
+        if self.stoerung is not None:
+            # Nach einer Störung darf man umverdrahten, die Klappe bleibt dabei in der Hand der App.
+            self.client.betrieb_freigeben(zugewiesene_ausgaenge(self.speicher.rollen))
+            self.ausgaenge.zuruecksetzen()
         log.info("Neue Zuweisung der Ein- und Ausgänge übernommen")
 
     # ---- Läufe --------------------------------------------------------
@@ -404,10 +454,13 @@ class App:
                 await self._automation_abgleichen(self._uhr())
             return
         if ausloeser == _KLAPPE_FREMD:
-            if self._betrieb and self.client.verbunden and self.ausgaenge.gesendet is not None:
+            if self.haelt_klappe and self.client.verbunden and self.ausgaenge.gesendet is not None:
                 # Das aktuelle Soll, auch beim Einmessen (100 %) oder im Anlaufschutz.
                 await self.ausgaenge.klappe(self.ausgaenge.gesendet, self._uhr(), zwingen=True)
             return
+        if self.stoerung is not None and self.client.verbunden:
+            # Vor allem anderen und ohne den Regelkern: Der kann die Ursache der Störung sein.
+            await self._stoerstellung_halten(self._uhr(), ausloeser)
         if not self._uebernommen and self.client.verbunden:
             self._ohne_helfer_starten(self._uhr())
         if not self._uebernommen or not self.client.verbunden:
@@ -415,6 +468,7 @@ class App:
             return
         if self._oeffnen_bis is not None:
             await self._oeffnen_nachholen(self._uhr())
+        self._trennung_pruefen(self._uhr())
         self._hand_pruefen(self._uhr())
         if ausloeser == TICK and PARITAET in regelstaende:
             await self._abgleichen()
@@ -437,6 +491,10 @@ class App:
                     brennstoff=self.brennstoff,
                 )
                 self._nachlauf_einspielen(steuerung.zustand)
+                eingaben = self._fuehler_pruefen(eingaben, steuerung.zustand.phase)
+                if self._betrieb and self._pausieren(eingaben, steuerung.zustand.phase, jetzt):
+                    await self._halten(jetzt, ausloeser)
+                    continue
             try:
                 ergebnis = steuerung.schritt(eingaben)
             except NotImplementedError:
@@ -446,33 +504,34 @@ class App:
                     log.info("Regelstand %s wird vom Kern noch nicht angeboten", regelstand)
                     del self.steuerungen[regelstand]
                     if self._betrieb:
-                        await self._zurueckfallen("Der Regelstand „neu“ liefert keine Ergebnisse.")
+                        await self._stoerung_ausloesen("Der Regelstand „neu“ liefert keine Ergebnisse.")
                 continue
             except Exception as fehler:
                 self._fehler_merken(regelstand, eingaben, repr(fehler))
                 if regelstand == NEU and self._betrieb:
-                    await self._zurueckfallen(f"Fehler im Regelkern: {fehler!r}")
+                    await self._lauf_fehler_behandeln(f"Fehler im Regelkern: {fehler!r}", jetzt, ausloeser)
                 continue
             self._fehler.pop(regelstand, None)
             if regelstand == NEU:
-                self._nachlauf_merken(steuerung.zustand)
-                self._daempfung_merken(steuerung.zustand, jetzt)
+                await self._neben("Nachlauf", self._nachlauf_merken, steuerung.zustand)
+                await self._neben("Dämpfung", self._daempfung_merken, steuerung.zustand, jetzt)
             if regelstand == NEU and self._betrieb and self.einmessen_handregelung:
                 ergebnis = self._einmessen_ergebnis(steuerung, ergebnis)
             live = self._wirklicher_zustand(jetzt)
             if regelstand == self.fuehrender_regelstand:
-                self._dauer_verfolgen(live or ergebnis.zustand, jetzt)
+                await self._neben("Abbranddauer", self._dauer_verfolgen, live or ergebnis.zustand, jetzt)
                 self._tuer_merken(eingaben.tuer_offen, jetzt)
-            self.verlauf.schreiben(regelstand, eingaben, ergebnis, live=live,
-                                   anzeige=self._anzeige())
+            await self._neben("Verlauf", lambda: self.verlauf.schreiben(
+                regelstand, eingaben, ergebnis, live=live, anzeige=self._anzeige()))
             self.letzte[regelstand] = (ergebnis, jetzt)
             self.letzte_eingaben = eingaben
             if regelstand == NEU and self._betrieb:
                 await self._stellen(ergebnis, eingaben, jetzt)
+                self._lauf_fehler = 0
                 if ausloeser == TICK and self.einmessung is not None:
                     await self._einmessen_schritt(eingaben, ergebnis, jetzt)
             if regelstand == PARITAET and ausloeser == TICK:
-                self._betrieb_zaehlen(live or ergebnis.zustand, jetzt)
+                await self._neben("Betriebsstunden", self._betrieb_zaehlen, live or ergebnis.zustand, jetzt)
             for aktion in ergebnis.aktionen:
                 if aktion == AKTION_BRENNSTOFF_HOLZ:
                     if regelstand == NEU:
@@ -486,7 +545,10 @@ class App:
                 log.info("[%s] Meldung nur protokolliert: %s: %s", regelstand, meldung.titel, meldung.text)
                 if regelstand == self.fuehrender_regelstand:
                     self.meldungen.appendleft({"zeit": jetzt, "text": f"{meldung.titel}: {meldung.text}"})
-                if regelstand == self.fuehrender_regelstand and meldung.titel in _STOERUNG_TITEL:
+                if (regelstand == self.fuehrender_regelstand and meldung.titel in _STOERUNG_TITEL
+                        # Eine Störung meldet die App selbst. Widerspricht der Fühler dem Wasser, ist „Feuer
+                        # zusammengefallen“ nur die Folge davon.
+                        and not (self.haelt_klappe and (meldung.titel == TITEL_STOERUNG or self.messwertschutz.verdacht))):
                     self.benachrichtiger.melden("stoerung", meldung.text, meldung.titel)
             if ergebnis.uebergang:
                 log.info("[%s] %s → %s (%s)", regelstand, *ergebnis.uebergang, ergebnis.regel)
@@ -506,22 +568,154 @@ class App:
                         "nachlegen", NACHLEGEN_TEXT_BRIKETTS if self.brennstoff == BRIKETTS else NACHLEGEN_TEXT)
                 if regelstand == NEU and ergebnis.uebergang[1] == ABKUEHLEN:
                     self._nachlauf_melden(ergebnis.zustand)
-            await self.schatten.ergebnis(regelstand, ergebnis, jetzt)
+            await self._neben("Schattensensoren", self.schatten.ergebnis, regelstand, ergebnis, jetzt)
+            if regelstand == NEU and self._betrieb:
+                if ergebnis.zustand.phase == STOERUNG and jetzt >= self._schonfrist_bis:
+                    await self._stoerung_ausloesen(self._fuehler_grund(eingaben))
+                elif self.messwertschutz.widerspruch(jetzt) and not self.einmessen_handregelung:
+                    await self._stoerung_ausloesen(self.messwertschutz.grund(eingaben))
 
         if ausloeser == TICK and PARITAET in regelstaende:
-            self._buchen(self._uhr())
+            await self._neben("Buchführung", self._buchen, self._uhr())
         await self._betrieb_pruefen(self._uhr())
-        await self._wartung_pruefen(self._uhr())
-        await self._wasser_pruefen(self._uhr())
-        self._uebertemperatur_pruefen(self._uhr())
-        await self._wirtschaft_pruefen(self._uhr())
-        await self._status_schreiben()
+        await self._neben("Wartung", self._wartung_pruefen, self._uhr())
+        await self._neben("Wasserwache", self._wasser_pruefen, self._uhr())
+        await self._neben("Übertemperatur", self._uebertemperatur_pruefen, self._uhr())
+        await self._neben("Wirtschaftlichkeit", self._wirtschaft_pruefen, self._uhr())
+        await self._neben("Fühlerprüfung", self._fuehler_hinweise, self._uhr())
+        await self._neben("Status", self._status_schreiben)
+
+    async def _neben(self, name: str, aufgabe: Callable[..., Any], *args: Any) -> None:
+        """Anzeige, Statistik und Protokoll. Ein Fehler darin darf nie das Feuer kosten: eine volle Platte
+        oder ein unlesbarer Zähler wird einmal geloggt, die Regelung läuft weiter."""
+        try:
+            ergebnis = aufgabe(*args)
+            if inspect.isawaitable(ergebnis):
+                await ergebnis
+            self._neben_fehler.discard(name)
+        except Exception as fehler:
+            if name not in self._neben_fehler:
+                self._neben_fehler.add(name)
+                log.exception("%s fehlgeschlagen, die Regelung läuft weiter", name)
+                self.meldungen.appendleft({"zeit": self._uhr(), "text": f"{name} fehlgeschlagen ({fehler!r}), die Regelung läuft weiter."})
+
+    # ---- Ausfälle überbrücken ------------------------------------------
+
+    def _fuehler_pruefen(self, roh: Any, phase: str) -> Any:
+        """Eingaben für `neu`: kurze Ausfälle überbrückt, Versatz korrigiert, Widerspruch zum Wasser bemerkt."""
+        ent = self.eingaenge.ent
+        kw = self._leistung_kw() if self.speicher is not None else None
+        korrektur = 0.0
+        if self.speicher is not None:
+            try:
+                self.fuehlerpruefung.zuweisung(ent.abgas, ent.t_wt)
+                if roh.ausloeser == TICK:
+                    self.fuehlerpruefung.schritt(roh, kw, phase)
+                korrektur = self.fuehlerpruefung.korrektur
+            except Exception:
+                log.exception("Fühlerprüfung fehlgeschlagen, der Messwert gilt unkorrigiert")
+        return self.messwertschutz.pruefen(roh, kw, korrektur)
+
+    async def _fuehler_hinweise(self, jetzt: float) -> None:
+        if self.speicher is None:
+            return
+        for text in self.fuehlerpruefung.neue_hinweise():
+            log.warning("Fühlerprüfung: %s", text)
+            self.meldungen.appendleft({"zeit": jetzt, "text": text})
+            self.benachrichtiger.melden("stoerung", text, "🔥 Kamin – Abgasfühler prüfen")
+
+    def _trennung_pruefen(self, jetzt: float) -> None:
+        """Eine Trennung von Home Assistant ist keine Störung: Danach regelt die App weiter, sobald Fühler
+        und Klappe wieder da sind. Bis dahin gilt die Schonfrist."""
+        if self._getrennt_seit is None:
+            return
+        weg = jetzt - self._getrennt_seit
+        self._getrennt_seit = None
+        if weg < TRENNUNG_LANG_S:
+            return
+        self._schonfrist_bis = jetzt + SCHONFRIST_S
+        self._weg_seit.clear()
+        self.messwertschutz.vergessen()
+        text = f"Die Verbindung zu Home Assistant war {weg:.0f} s unterbrochen, die App regelt weiter."
+        log.warning(text)
+        self.meldungen.appendleft({"zeit": jetzt, "text": text})
+
+    def _pausieren(self, eingaben: Any, phase: str, jetzt: float) -> bool:
+        """Ohne Messwert wartet der Kern, statt daraus eine Störung zu machen: in der Schonfrist und bei kaltem
+        Ofen. Eine geöffnete Tür oder warm werdendes Wasser heißt, dass jemand anheizt, dann zählt der Fühler."""
+        if t_gueltig(eingaben.t):
+            self._kalt_ohne_fuehler_seit = None
+            return False
+        kalt = (phase == STANDBY and not self._anlaufschutz and not eingaben.tuer_offen
+                and eingaben.twt_anstieg < self.parameter_neu.feuer_twt_anstieg)
+        if not kalt:
+            self._kalt_ohne_fuehler_seit = None
+        elif self._kalt_ohne_fuehler_seit is None:
+            self._kalt_ohne_fuehler_seit = jetzt
+        return jetzt < self._schonfrist_bis or self._kalt_wartet(jetzt)
+
+    def _kalt_wartet(self, jetzt: float) -> bool:
+        return self._kalt_ohne_fuehler_seit is not None and jetzt - self._kalt_ohne_fuehler_seit < KALT_WARTEN_S
+
+    async def _halten(self, jetzt: float, ausloeser: str) -> None:
+        """Ohne Rechnung die letzte Stellung halten. Offene Tür geht vor, ohne bekannte Stellung bleibt sie offen."""
+        tuer = self.tuerkontakt_vorhanden() and self.eingaenge.wert(self.eingaenge.ent.tuer) == "on"
+        await self.ausgaenge.klappe(100 if tuer or self._soll is None else self._soll, jetzt)
+        if ausloeser == TICK:
+            await self.ausgaenge.heartbeat(jetzt)
+
+    async def _lauf_fehler_behandeln(self, grund: str, jetzt: float, ausloeser: str) -> None:
+        """Ein einzelner Rechenfehler beendet die Regelung nicht: Stellung halten, neu versuchen, beim zweiten
+        Mal mit frischem Kern. Erst wenn auch das nicht hilft, ist es eine Störung."""
+        self._lauf_fehler += 1
+        log.error("%s (%d. Mal in Folge)", grund, self._lauf_fehler)
+        if self._lauf_fehler >= LAUF_FEHLER_MAX:
+            await self._stoerung_ausloesen(grund)
+            return
+        if self._lauf_fehler == KERN_NEU_NACH:
+            self._kern_neu_bauen(jetzt)
+        await self._halten(jetzt, ausloeser)
+
+    def _kern_neu_bauen(self, jetzt: float) -> None:
+        zustand = zustand_laden(self._zustand_pfad, jetzt)
+        if zustand is None:
+            zustand = self.eingaenge.startzustand_leer(jetzt)
+            self._anlaufschutz = True       # Standby bei Feuer: Die Klappe bleibt offen, bis der Kern es einordnet.
+        zustand.daempfung = self.speicher.daempfung
+        try:
+            self.steuerungen[NEU] = self._steuerung_fabrik(self.parameter_neu, zustand, NEU, self._takte[NEU])
+            log.warning("Regelkern neu aufgebaut, Phase %s", zustand.phase)
+        except Exception:
+            log.exception("Regelkern ließ sich nicht neu aufbauen")
+
+    async def _fuehler_nachfragen(self, jetzt: float) -> None:
+        """Home Assistant meldet nur geänderte Werte. Steht die Temperatur still, fragt die App nach, ob der
+        Fühler noch sendet. Ist er wirklich weg, startet sie ihn neu, bevor daraus eine Störung wird."""
+        eid = self.eingaenge.ent.abgas
+        eintrag = self.eingaenge.eintrag(eid)
+        if eintrag is None or jetzt - self._nachgefragt < NACHFRAGEN_ALLE_S:
+            return
+        weg = not t_gueltig(self.eingaenge.temperatur_c(eid))
+        if not weg and jetzt - eintrag.gemeldet >= NACHFRAGEN_AB_S:
+            self._nachgefragt = jetzt
+            zeit = await self.client.hole_gemeldet(eid)
+            if zeit is None:
+                return      # Keine Auskunft heißt nicht, dass der Fühler tot ist: keinen Neustart auf Verdacht.
+            self.eingaenge.gemeldet_setzen(eid, min(zeit, jetzt))
+        alter = jetzt - (eintrag.geaendert if weg else self.eingaenge.eintrag(eid).gemeldet)
+        if (self._betrieb and jetzt >= self._schonfrist_bis and alter >= NEUSTART_NACH_S * (1 if weg else 1.5)
+                and jetzt - self._fuehler_neustart_zeit >= NEUSTART_ABSTAND_S
+                and self.speicher.rollen.get(NEUSTART)):
+            self._fuehler_neustart_zeit = jetzt
+            log.warning("Abgasfühler seit %.0f s ohne Meldung, die App startet ihn neu", alter)
+            self.meldungen.appendleft({"zeit": jetzt, "text": f"Abgasfühler seit {alter:.0f} s ohne Meldung, er wird neu gestartet."})
+            await self.ausgaenge.fuehler_neustart()
 
     # ---- Betrieb ------------------------------------------------------
 
     def _wirklicher_zustand(self, jetzt: float) -> Optional[Zustand]:
-        """Was der Ofen wirklich tut: im Lauschen die Helfer der Automation, im Betrieb neu."""
-        if not self._betrieb:
+        """Was der Ofen wirklich tut: die Helfer der Automation, solange sie führt, sonst neu."""
+        if not self.app_fuehrt:
             return self.eingaenge.startzustand(jetzt)
         neu = self.steuerungen.get(NEU)
         if neu is None:
@@ -544,12 +738,18 @@ class App:
             # Einmessen: Geregelt wird von Hand an den Ofenklappen. Übertemperatur und heißes
             # Wasser drosseln hier nicht, sie werden nur gemeldet (Wunsch des Nutzers).
             soll = 100
+        elif ergebnis.zustand.phase == STOERUNG:
+            soll = self.stoerstellung()
+        elif self.messwertschutz.feuer_moeglich and ergebnis.zustand.phase != WARTUNG and not self.hand_aktiv(jetzt):
+            # Der Fühler meldet kalt, das Wasser zeigt Feuer: nicht ersticken.
+            soll = max(soll, self.parameter_neu.klappe_stoerung)
+        self._soll = soll
         await self.ausgaenge.klappe(soll, jetzt)
         if eingaben.ausloeser == TICK:
             await self.ausgaenge.heartbeat(jetzt)
         if ergebnis.uebergang or jetzt - self._zustand_gesichert >= ZUSTAND_SICHERN_S:
             self._zustand_gesichert = jetzt
-            zustand_sichern(self._zustand_pfad, ergebnis.zustand, jetzt)
+            await self._neben("Zustand sichern", zustand_sichern, self._zustand_pfad, ergebnis.zustand, jetzt)
 
     def _daempfung_merken(self, zustand: Any, jetzt: float) -> None:
         """Regelstrategie 2.0: Die Dämpfung des Schwingungswächters gilt über Abbrände und Neustarts."""
@@ -579,6 +779,11 @@ class App:
 
     def _betrieb_aufnehmen(self) -> None:
         self._betrieb = True
+        self.stoerung = None
+        self._lauf_fehler = 0
+        self._soll = None
+        self.messwertschutz.vergessen()
+        self._schonfrist_bis = 0.0
         self._weg_seit.clear()
         self._getrennt_seit = None
         self._oeffnen_bis = None
@@ -589,65 +794,73 @@ class App:
         self._fremd_gemeldet = self._fremd_viele_gemeldet = False
 
     async def _betrieb_pruefen(self, jetzt: float) -> None:
-        """Fällt eine Bedingung im Lauf weg, geht die App zurück auf Lauschen und öffnet die Klappe."""
+        """Fällt eine Bedingung im Lauf weg, ist das nach der Karenz eine Störung."""
         if not self._betrieb:
             return
-        if self._getrennt_seit is not None:
-            weg = jetzt - self._getrennt_seit
-            self._getrennt_seit = None
-            if weg >= self._karenz_s:
-                await self._zurueckfallen(f"Die Verbindung zu Home Assistant war {weg:.0f} s unterbrochen.")
-                return
         await self._automation_im_betrieb(jetzt)
-        offen = offene_punkte(self, jetzt)
+        offen = [p for p in offene_punkte(self, jetzt) if p.stoert
+                 and not (p.schluessel in ("abgas_frisch", "neu") and self._kalt_wartet(jetzt))]
         schluessel = {p.schluessel for p in offen}
         self._weg_seit = {k: v for k, v in self._weg_seit.items() if k in schluessel}
         for punkt in offen:
-            if (punkt.schluessel == "automation" and self._automation_an_seit is not None
-                    and jetzt - self._automation_an_seit < self._karenz_s):
-                continue    # Die App hat sie eben wieder ausgeschaltet, nach der Karenz gilt die harte Prüfung.
+            if not punkt.hart and jetzt < self._schonfrist_bis:
+                continue
             if punkt.hart or jetzt - self._weg_seit.setdefault(punkt.schluessel, jetzt) >= self._karenz_s:
-                await self._zurueckfallen(punkt.text)
+                await self._stoerung_ausloesen(punkt.text)
                 return
 
-    async def _klappe_sicher_oeffnen(self) -> bool:
+    async def _klappe_sicher_stellen(self, soll: float = 100) -> bool:
         try:
             async with asyncio.timeout(SICHER_TIMEOUT_S):
-                return await self.ausgaenge.sicher_oeffnen()
+                return await self.ausgaenge.sicher_stellen(soll)
         except asyncio.TimeoutError:
-            log.error("Klappe innerhalb von %.0f s nicht geöffnet", SICHER_TIMEOUT_S)
+            log.error("Klappe innerhalb von %.0f s nicht auf %.0f %% gestellt", SICHER_TIMEOUT_S, soll)
             return False
 
-    async def _betrieb_verlassen(self) -> bool:
-        """Klappe 100 %, Modus Lauschen. Reicht der Versuch nicht, bleibt nur der Weg zur Klappe offen."""
-        jetzt = self._uhr()
+    def _regelung_beenden(self, jetzt: float, stoerung: Optional[dict] = None) -> None:
+        """Gemeinsamer Teil von Störung und Lauschen. Die Klappe stellt der Aufrufer."""
+        alt = self.modus
         self._betrieb = False
-        self._hand_aus(jetzt, "Handbetrieb beendet, weil die App auf Lauschen geht.")
+        self.stoerung = None if stoerung is None else dict(stoerung, klappe_steht=False)
+        self._hand_aus(jetzt, "Handbetrieb beendet, weil die App nicht mehr regelt.")
         self._anlaufschutz = False
         self._weg_seit.clear()
         self._getrennt_seit = None
+        self._automation_an_seit = None
         try:
-            self.speicher.modus_setzen(LAUSCHEN)
+            self.speicher.modus_setzen(LAUSCHEN, stoerung)
         except EinstellungsFehler:
-            log.error("Modus Lauschen nicht gespeichert, die Prüfung nach einem Neustart greift")
-        self.verlauf.aenderung(jetzt, "modus", BETRIEB, LAUSCHEN)
-        klappe = self.speicher.rollen.get("ausgang_klappe")
-        offen = await self._klappe_sicher_oeffnen()
-        if offen or not klappe:
-            self.client.betrieb_sperren()
-        else:
-            self.client.betrieb_freigeben([klappe])
-            self._oeffnen_bis = jetzt + RUECKFALL_OEFFNEN_S
+            log.error("Modus nicht gespeichert, die Prüfung nach einem Neustart greift")
+        self.verlauf.aenderung(jetzt, "modus", alt, self.modus)
         self._einmessen_beenden(self._uhr(), einmess.ENDE_LAUSCHEN)
-        try:
-            await self._automation_zurueckgeben()
-        except Exception:
-            log.exception("Konkurrierende Automation nicht wieder eingeschaltet")
-        return offen
+
+    # ---- Störung -----------------------------------------------------
+    # Keine Rückgabe an die Automation in Home Assistant: Sie kann mit einem falschen Fühler rechnen und die
+    # Klappe bei Feuer schließen (11.12.2026). Die App hält eine feste Stellung, bis jemand eingreift.
+
+    def stoerstellung(self) -> float:
+        """Offene Tür geht vor: Mit 30 % zöge der Rauch beim Nachlegen in den Raum."""
+        if self.tuerkontakt_vorhanden() and self.eingaenge.wert(self.eingaenge.ent.tuer) == "on":
+            return 100
+        return self.parameter_neu.klappe_stoerung
+
+    async def _stoerstellung_halten(self, jetzt: float, ausloeser: str) -> None:
+        self.parameter_neu_auffrischen()
+        await self._automation_im_betrieb(jetzt)
+        self.stoerung["klappe_steht"] = await self.ausgaenge.klappe(self.stoerstellung(), jetzt)
+        if ausloeser == TICK:
+            await self.ausgaenge.heartbeat(jetzt)
+
+    def _fuehler_grund(self, eingaben: Any) -> str:
+        if eingaben.fuehler_defekt:
+            return "Der Abgasfühler meldet einen Defekt."
+        if not t_gueltig(eingaben.t):
+            return "Der Abgasfühler liefert keinen Messwert."
+        return f"Der Abgasfühler meldet keine neuen Werte mehr (letzter Wert {eingaben.t:.0f} °C)."
 
     # ---- Konkurrierende Automation ----------------------------------
-    # Die App schaltet sie beim Wechsel auf Betrieb aus und merkt sich das (Speicher.automation_von_app_aus).
-    # Beim Verlassen des Betriebs, auch bei jedem Rückfall, schaltet sie sie wieder ein.
+    # Die App schaltet sie beim Wechsel auf Betrieb aus und hält sie aus, solange sie die Klappe hält.
+    # Sie bleibt danach aus, auch im Lauschen und nach einer Störung. Wer sie will, schaltet sie selbst ein.
 
     def _automation_eid(self) -> Optional[str]:
         return self.speicher.rollen.get("konkurrierende_automation") if self.speicher is not None else None
@@ -656,23 +869,17 @@ class App:
         self.client.automation_freigeben(eid)
         await self.client.automation_schalten(eid, an)
 
-    def _automation_merken(self, von_app_aus: bool) -> None:
-        try:
-            self.speicher.automation_merken(von_app_aus)
-        except EinstellungsFehler:
-            log.error("Merker der Automation nicht gespeichert, er gilt bis zum Neustart")
-
     def _betrieb_melden(self, text: str, jetzt: float) -> None:
         log.warning(text)
         self.meldungen.appendleft({"zeit": jetzt, "text": text})
         self.benachrichtiger.melden("betrieb", text)
 
-    async def _automation_vor_betrieb(self) -> None:
-        """Ist sie an, wird sie ausgeschaltet. Meldet sie nicht rechtzeitig „off“, bleibt die App im Lauschen
+    async def _automation_vor_betrieb(self) -> bool:
+        """True, wenn die App sie eben ausgeschaltet hat. Meldet sie nicht rechtzeitig „off“, bleibt die App im Lauschen
         (EinstellungsFehler) und die Automation wird wieder eingeschaltet, damit die Klappe nicht ohne Regelung bleibt."""
         eid = self._automation_eid()
         if not eid or self.eingaenge.wert(eid) != "on":
-            return
+            return False
         try:
             await self._automation_schalten(eid, False)
             async with asyncio.timeout(self._automation_warten_s):
@@ -686,57 +893,34 @@ class App:
                 log.error("Automation %s nicht wieder eingeschaltet: %r", eid, zweiter)
             raise EinstellungsFehler(f"Die Automation {eid} ließ sich nicht ausschalten. "
                                      "Die App bleibt im Lauschen.") from fehler
-        self._automation_merken(True)
         log.warning("Automation %s ausgeschaltet, die App übernimmt die Klappe", eid)
+        return True
 
     async def _automation_im_betrieb(self, jetzt: float) -> None:
-        """Im Betrieb wieder eingeschaltet: einmal ausschalten und melden. Bleibt sie an, gilt nach der
-        Karenz die harte Prüfung in offene_punkte und die App fällt zurück."""
+        """Wieder eingeschaltet: ausschalten und einmal melden. Bleibt sie an, versucht die App es nach jeder
+        Karenz erneut. Die Regelung läuft weiter, fremde Klappenwerte überschreibt _klappe_fremd_pruefen."""
         eid = self._automation_eid()
         if not eid or self.eingaenge.wert(eid) != "on":
             self._automation_an_seit = None
             return
-        if self._automation_an_seit is not None:
+        if self._automation_an_seit is not None and jetzt - self._automation_an_seit < self._karenz_s:
             return
-        self._automation_an_seit = jetzt
-        self._betrieb_melden(f"Die konkurrierende Automation {eid} ist im Betrieb eingeschaltet. "
-                             "Die App schaltet sie wieder aus.", jetzt)
+        erneut, self._automation_an_seit = self._automation_an_seit is not None, jetzt
+        if not erneut:
+            self._betrieb_melden(f"Die konkurrierende Automation {eid} ist eingeschaltet, obwohl die App die Klappe stellt. "
+                                 "Die App schaltet sie wieder aus.", jetzt)
         try:
             await self._automation_schalten(eid, False)
         except Exception as fehler:
             log.error("Automation %s nicht ausgeschaltet: %r", eid, fehler)
-            return
-        self._automation_merken(True)
-
-    async def _automation_zurueckgeben(self) -> None:
-        """Wieder einschalten, wenn die App sie ausgeschaltet hat. Ein Fehler wird gemeldet und hält nichts auf;
-        der Merker bleibt dann stehen und beim nächsten Verbinden versucht die App es erneut."""
-        self._automation_an_seit = None
-        if self.speicher is None or not self.speicher.automation_von_app_aus:
-            return
-        eid = self._automation_eid()
-        jetzt = self._uhr()
-        if eid:
-            try:
-                await self._automation_schalten(eid, True)
-            except Exception as fehler:
-                log.error("Automation %s nicht eingeschaltet: %r", eid, fehler)
-                self._betrieb_melden(f"Die Automation {eid} ließ sich nicht wieder einschalten. "
-                                     "Bitte in Home Assistant prüfen.", jetzt)
-                return
-            log.warning("Automation %s wieder eingeschaltet", eid)
-            self.meldungen.appendleft({"zeit": jetzt, "text": f"Die Automation {eid} ist wieder eingeschaltet."})
-        self._automation_merken(False)
 
     async def _automation_abgleichen(self, jetzt: float) -> None:
-        if self._betrieb:
+        if self.haelt_klappe:
             await self._automation_im_betrieb(jetzt)
-        else:
-            await self._automation_zurueckgeben()
 
     def _klappe_fremd_pruefen(self, daten: dict) -> None:
         """Schreibt jemand anderes auf Klappe Soll, sendet die App ihr Soll einmal je Ereignis neu."""
-        if not self._betrieb or self.speicher is None:
+        if not self.haelt_klappe or self.speicher is None:
             return
         eid = daten.get("entity_id")
         jetzt = self._uhr()
@@ -1081,23 +1265,26 @@ class App:
         if self._einmess_aufgaben:
             await asyncio.gather(*list(self._einmess_aufgaben), return_exceptions=True)
 
-    async def _zurueckfallen(self, grund: str) -> None:
-        log.error("Rückfall auf Lauschen: %s", grund)
-        offen = await self._betrieb_verlassen()
-        self.rueckfall = {"zeit": self._uhr(), "grund": grund, "klappe_offen": offen}
-        folge = ("Die Klappe steht auf 100 %." if offen
-                 else "Die Klappe konnte NICHT geöffnet werden, bitte sofort prüfen!")
-        text = f"Zurück auf Lauschen: {grund} {folge}"
-        self.meldungen.appendleft({"zeit": self.rueckfall["zeit"], "text": text})
-        self.benachrichtiger.melden("betrieb", text)
+    async def _stoerung_ausloesen(self, grund: str) -> None:
+        """Regelung aus, Klappe in die Störstellung, Push. Weiter geht es nur mit betrieb_anfordern."""
+        log.error("Störung, die Regelung ist aus: %s", grund)
+        jetzt = self._uhr()
+        self._regelung_beenden(jetzt, {"zeit": jetzt, "grund": grund})
+        self.client.betrieb_freigeben(zugewiesene_ausgaenge(self.speicher.rollen))
+        soll = self.stoerstellung()
+        steht = bool(self.client.verbunden) and await self._klappe_sicher_stellen(soll)
+        self.stoerung["klappe_steht"] = steht
+        folge = (f"Die Klappe steht fest auf {soll:.0f} %." if steht
+                 else "Die Klappe ließ sich NICHT stellen, bitte sofort am Ofen prüfen!")
+        text = f"{grund} Die Regelung ist aus. {folge} Ursache klären, dann in der App die Regelung wieder einschalten."
+        self.meldungen.appendleft({"zeit": jetzt, "text": f"Störung: {text}"})
+        self.benachrichtiger.melden("stoerung", text)
 
     async def _oeffnen_nachholen(self, jetzt: float) -> None:
-        """Nach einem Rückfall, bei dem die Klappe nicht erreichbar war."""
+        """Nach dem Wechsel auf Lauschen, bei dem die Klappe nicht erreichbar war."""
         if await self.ausgaenge.klappe(100, jetzt, zwingen=True):
             self._oeffnen_bis = None
             self.client.betrieb_sperren()
-            if self.rueckfall:
-                self.rueckfall["klappe_offen"] = True
             self.benachrichtiger.melden("betrieb", "Die Klappe wurde nachträglich auf 100 % geöffnet.")
         elif jetzt >= self._oeffnen_bis:
             self._oeffnen_bis = None
@@ -1133,18 +1320,18 @@ class App:
             offen = offene_punkte(self, jetzt, start=True)
             if offen:
                 return offen
-            await self._automation_vor_betrieb()
-            jetzt = self._uhr()
+            ausgeschaltet = await self._automation_vor_betrieb()
+            jetzt, alt = self._uhr(), self.modus
             try:
                 self.speicher.modus_setzen(BETRIEB)
             except EinstellungsFehler:
-                await self._automation_zurueckgeben()
+                if ausgeschaltet:       # Es bleibt, wie es war: Die Automation führt weiter.
+                    await self._automation_schalten(self._automation_eid(), True)
                 raise
             self._betrieb_aufnehmen()
             # Der Kern hat bis hierher nur mitgerechnet, also gilt derselbe Schutz wie beim Start.
             self._anlaufschutz = True
-            self.rueckfall = None
-            self.verlauf.aenderung(jetzt, "modus", LAUSCHEN, BETRIEB)
+            self.verlauf.aenderung(jetzt, "modus", alt, BETRIEB)
             log.warning("Betrieb eingeschaltet, die App steuert die Klappe")
             self.benachrichtiger.melden("betrieb", "Betrieb: Die App steuert jetzt die Klappe.")
             return []
@@ -1153,9 +1340,17 @@ class App:
     async def lauschen_anfordern(self) -> bool:
         """Klappe auf 100 %, dann Lauschen. True, wenn die Klappe bestätigt offen ist."""
         async def arbeit() -> bool:
-            if not self._betrieb:
+            if not self.haelt_klappe:
                 return True
-            offen = await self._betrieb_verlassen()
+            jetzt = self._uhr()
+            self._regelung_beenden(jetzt)
+            klappe = self.speicher.rollen.get("ausgang_klappe")
+            offen = await self._klappe_sicher_stellen(100)
+            if offen or not klappe:
+                self.client.betrieb_sperren()
+            else:
+                self.client.betrieb_freigeben([klappe])
+                self._oeffnen_bis = jetzt + OEFFNEN_NACHHOLEN_S
             folge = "Die Klappe steht auf 100 %." if offen else "Die Klappe konnte NICHT geöffnet werden, bitte prüfen!"
             log.warning("Zurück auf Lauschen, %s", folge)
             self.benachrichtiger.melden("betrieb", f"Lauschen: Die App steuert die Klappe nicht mehr. {folge}")
@@ -1169,7 +1364,7 @@ class App:
         """
         async def arbeit() -> dict:
             if not self._betrieb:
-                raise EinstellungsFehler(QUITTIEREN_LAUSCHEN_TEXT)
+                raise EinstellungsFehler(QUITTIEREN_LAUSCHEN_TEXT if self.stoerung is None else QUITTIEREN_STOERUNG_TEXT)
             neu = self.steuerungen.get(NEU)
             phase_vorher = neu.zustand.phase if neu is not None else None
             klappe = self.ausgaenge.stoerung_quittieren()
@@ -1196,7 +1391,7 @@ class App:
         neu = self.steuerungen.get(NEU)
         if self._betrieb and neu is not None:
             zustand_sichern(self._zustand_pfad, neu.zustand, self._uhr())
-        if not await self._klappe_sicher_oeffnen():
+        if not await self._klappe_sicher_stellen(100):
             log.error("Klappe beim Beenden nicht geöffnet")
         self.client.betrieb_sperren()
 
@@ -1480,8 +1675,12 @@ class App:
                 await self._ausfuehren(ausloeser, regelstaende)
             except Exception as fehler:
                 log.exception("Fehler im Lauf %s", ausloeser)
-                if self._betrieb:
-                    await self._zurueckfallen(f"Fehler im Regellauf: {fehler!r}")
+                try:
+                    if self._betrieb and ausloeser not in (_AUFTRAG, _WECHSEL, _AUTOMATION, _KLAPPE_FREMD):
+                        await self._lauf_fehler_behandeln(f"Fehler im Regellauf: {fehler!r}", self._uhr(), ausloeser)
+                except Exception:
+                    # Der Arbeiter darf nie enden: Ohne ihn regelt niemand mehr.
+                    log.exception("Fehler beim Behandeln des Fehlers")
 
     async def _takt(self, regelstand: str) -> None:
         takt_s = self._takte[regelstand]
@@ -1497,7 +1696,13 @@ class App:
     async def _sensor_wache(self) -> None:
         while True:
             await asyncio.sleep(self._wache_intervall_s)
-            nach_s = self.parameter_neu.fuehler_ausfall
+            # Der Messwertschutz überbrückt HALTEN_S, erst danach gilt der Fühler als ausgefallen.
+            nach_s = max(self.parameter_neu.fuehler_ausfall, fuehlerschutz.HALTEN_S)
+            if self.client.verbunden:
+                try:
+                    await self._fuehler_nachfragen(self._uhr())
+                except Exception as fehler:
+                    log.warning("Nachfrage beim Abgasfühler fehlgeschlagen: %r", fehler)
             if self.client.verbunden and self.eingaenge.pruefe_sensor_weg(self._uhr(), nach_s):
                 log.warning("Abgas seit %.0f s ohne Wert", nach_s)
                 self._warteschlange.put_nowait((SENSOR_WEG, BEIDE))
@@ -1518,7 +1723,7 @@ class App:
             for aufgabe in aufgaben:
                 aufgabe.cancel()
             await asyncio.gather(*aufgaben, return_exceptions=True)
-            if self._betrieb or self._oeffnen_bis is not None:
+            if self.haelt_klappe or self._oeffnen_bis is not None:
                 await self._beim_beenden_sichern()
             try:
                 async with asyncio.timeout(SICHER_TIMEOUT_S):

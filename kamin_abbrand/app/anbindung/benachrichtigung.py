@@ -34,9 +34,10 @@ class Art:
 ARTEN: tuple[Art, ...] = (
     Art("nachlegen", "Nachlegen", "Die Glut ist da und der Puffer nimmt noch Wärme auf."),
     Art("briketts", "Briketts", "Regler am Ofen beim Umstellen des Brennstoffs, Nachlauf der Brikett-Glut und sein Ende."),
-    Art("stoerung", "Störung", "Fühler stumm oder eingefroren, Feuer nicht angegangen.", True, "🔥 Kamin – Störung"),
+    Art("stoerung", "Störung", "Regelung abgeschaltet (Klappe in Störstellung), Fühler stumm, Feuer nicht angegangen.",
+        False, "🔥 Kamin – Störung"),
     Art("reinigung", "Wärmetauscher reinigen", "Die eingestellten Brennstunden sind erreicht.", False, "🔥 Kamin – Reinigung"),
-    Art("betrieb", "Betrieb", "Moduswechsel, Klappe folgt nicht.", True, "🔥 Kamin – Betrieb"),
+    Art("betrieb", "Betrieb", "Moduswechsel, Klappe folgt nicht.", False, "🔥 Kamin – Betrieb"),
     Art("wasser_hinweis", "Wasser: Hinweis", "Zum Beispiel Puffer voll, besser nicht nachlegen.", False, "🔥 Kamin – Wasser"),
     Art("wasser_warnung", "Wasser: Warnung", "Vorlauf hoch oder Rücklauf zu kalt.", False, "🔥 Kamin – Wasser"),
     Art("wasser_alarm", "Wasser: Alarm", "Wasser zu heiß oder Pumpe steht bei Feuer.", True, "🔥 Kamin – Wasser-Alarm"),

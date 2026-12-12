@@ -36,6 +36,7 @@ class FakeHa:
         self.dienst_status: Optional[int] = None    # Nur für Dienste außer notify, None = wie rest_status
         self.dienste: list[dict] = []
         self.automation_folgt = True    # automation.turn_on/off ändert den Zustand wie in HA, False: sie bleibt, wie sie ist
+        self.gemeldet: dict[str, float] = {}    # lebendes last_reported, nur über eine Vorlage lesbar
         self._offen: set[web.WebSocketResponse] = set()
         self._abos: dict[web.WebSocketResponse, int] = {}
         app = web.Application()
@@ -139,6 +140,9 @@ class FakeHa:
         self.rest_token.append(anfrage.headers.get("Authorization", ""))
         if anfrage.method == "GET" and anfrage.path == "/core/api/services":
             return web.json_response(self.dienste, status=self.rest_status)
+        if anfrage.method == "POST" and anfrage.path == "/core/api/template":
+            eid = inhalt["template"].split("'")[1]
+            return web.Response(text=str(self.gemeldet.get(eid, "fehlt")))
         dienst = anfrage.path.startswith("/core/api/services/") and not anfrage.path.startswith("/core/api/services/notify/")
         status = self.dienst_status if dienst and self.dienst_status is not None else self.rest_status
         schalten = {"/core/api/services/automation/turn_on": "on", "/core/api/services/automation/turn_off": "off"}

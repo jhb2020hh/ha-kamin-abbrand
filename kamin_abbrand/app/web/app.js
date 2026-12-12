@@ -79,8 +79,10 @@ function modusAnzeigen(neu) {
   const b = document.getElementById("banner");
   b.hidden = false;
   b.classList.toggle("betrieb", neu === "betrieb");
-  b.replaceChildren(...(neu === "betrieb"
-    ? [h("b", {}, "Betrieb."), " Die App steuert die Klappe. Bei jeder Störung fährt sie auf 100 % und geht zurück auf Lauschen."]
+  b.replaceChildren(...(neu === "stoerung"
+    ? [h("b", {}, "Störung."), " Die Regelung ist aus, die Klappe steht fest, bis du den Betrieb wieder einschaltest."]
+    : neu === "betrieb"
+    ? [h("b", {}, "Betrieb."), " Die App steuert die Klappe. Bei einer Störung bekommst du eine Nachricht und die Klappe geht auf eine feste Stellung."]
     : [h("b", {}, "Lauschen."), " Die App rechnet mit und zeigt an. Sie schaltet nichts."]));
 }
 const imBetrieb = () => modus === "betrieb";
@@ -96,7 +98,7 @@ async function betriebSenden(ziel) {
   aktualisieren();
 }
 function betriebKarte(s) {
-  const b = s.betrieb, aktiv = s.modus === "betrieb";
+  const b = s.betrieb, aktiv = s.modus === "betrieb", st = b.stoerstellung;
   if (betriebWahl === s.modus) betriebWahl = null;
   const knopf = (wert, text) => h("button", { type: "button", "aria-pressed": String(s.modus === wert), onclick: () => { betriebWahl = s.modus === wert ? null : wert; aktualisieren(); } }, text);
   const frageBetrieb = betriebWahl === "betrieb" && h("div", { klasse: "betrieb-frage" },
@@ -105,15 +107,16 @@ function betriebKarte(s) {
     !b.watchdog_zugewiesen && !b.ohne_watchdog_bestaetigt && haken("ohne_watchdog", "Es ist kein Watchdog zugewiesen. Ich bestätige, dass die Klappe bei einem Ausfall nicht schließen kann."),
     h("p", { stil: "margin-top:10px" }, h("button", { klasse: "haupt", onclick: () => betriebSenden("betrieb") }, "Betrieb einschalten"), " ", h("button", { klasse: "textknopf", onclick: () => { betriebWahl = null; aktualisieren(); } }, "Abbrechen")));
   const frageLauschen = betriebWahl === "lauschen" && h("div", { klasse: "betrieb-frage" },
-    h("p", {}, "Die Klappe fährt auf 100 %, danach steuert die App nichts mehr. Hat die App die konkurrierende Automation ausgeschaltet, schaltet sie sie wieder ein."),
+    h("p", {}, "Die Klappe fährt auf 100 %, danach steuert die App nichts mehr. Die alte Automation in Home Assistant bleibt aus."),
     h("p", { stil: "margin-top:10px" }, h("button", { klasse: "haupt", onclick: () => betriebSenden("lauschen") }, "Auf Lauschen schalten"), " ", h("button", { klasse: "textknopf", onclick: () => { betriebWahl = null; aktualisieren(); } }, "Abbrechen")));
-  return h("div", { klasse: "karte", stil: (b.stoerung || (!aktiv && b.rueckfall)) ? "--farbe:var(--fehler)" : null },
+  return h("div", { klasse: "karte", stil: (b.stoerung || st) ? "--farbe:var(--fehler)" : null },
     h("div", { klasse: "betrieb-kopf" },
-      h("div", {}, h("h2", {}, "Klappensteuerung"), h("div", { klasse: "leise" }, aktiv ? "Die App stellt die Klappe." : "Die App rechnet nur mit.")),
+      h("div", {}, h("h2", {}, "Klappensteuerung"), h("div", { klasse: "leise" }, st ? "Die Regelung ist aus, die Klappe steht fest." : aktiv ? "Die App stellt die Klappe." : "Die App rechnet nur mit.")),
       h("div", { klasse: "umschalter", role: "group", "aria-label": "Modus der App" }, knopf("lauschen", "Lauschen"), knopf("betrieb", "Betrieb"))),
     aktiv && b.anlaufschutz && h("p", { klasse: "leise", stil: "margin-top:8px" }, "Anlaufschutz: Die Klappe bleibt offen, bis der Ofen eingeordnet oder kalt ist."),
     b.stoerung && h("p", { klasse: "warnung", stil: "margin-top:8px" }, b.stoerung),
-    !aktiv && b.rueckfall && h("p", { klasse: "warnung", stil: "margin-top:8px" }, `Zurückgefallen auf Lauschen (${uhr(b.rueckfall.zeit)}): ${b.rueckfall.grund}${b.rueckfall.klappe_offen ? " Die Klappe steht auf 100 %." : " Die Klappe konnte nicht geöffnet werden!"}`),
+    st && [h("p", { klasse: "warnung", stil: "margin-top:8px" }, `Störung (${uhr(st.zeit)}): ${st.grund} ${st.klappe_steht ? `Die Klappe steht fest auf ${zahl(st.klappe)} %.` : "Die Klappe ließ sich nicht stellen, bitte am Ofen prüfen!"}`),
+      betriebWahl !== "betrieb" && h("p", { stil: "margin-top:10px" }, h("button", { klasse: "haupt", onclick: () => { betriebWahl = "betrieb"; aktualisieren(); } }, "Regelung wieder einschalten"))],
     frageBetrieb, frageLauschen);
 }
 
@@ -246,7 +249,7 @@ function startZeichnen(s) {
         ? kennzahl("Nachgelegt (laufend)", zahl(ad.nachlegen_aktuell))
         : kennzahl("Nachgelegt (letzter)", ad.nachlegen_letzte === null || ad.nachlegen_letzte === undefined ? "–" : zahl(ad.nachlegen_letzte))),
     h("p", { klasse: "leise" }, `Ein Abbrand endet unter ${zahl(ad.t_glut)} °C oder beim nächsten Nachlegen mit Anheizen. Nachlegen im heißen Abbrand setzt ihn fort. Fehlstarts zählen nicht.`));
-  const fehlerKarte = (s.stoerung || s.klappe_folgt_nicht || (s.betrieb && s.betrieb.stoerung)) && h("div", { klasse: "karte", stil: "--farbe:var(--fehler)" },
+  const fehlerKarte = s.modus !== "stoerung" && (s.stoerung || s.klappe_folgt_nicht || (s.betrieb && s.betrieb.stoerung)) && h("div", { klasse: "karte", stil: "--farbe:var(--fehler)" },
     h("h2", {}, "Fehler quittieren"),
     s.modus === "betrieb"
       ? [h("p", {}, "Ursache beheben, dann quittieren. Ist der Ofen kalt, geht die Steuerung zurück in Standby, sonst in die passende Phase. Besteht der Fehler weiter, meldet er sich wieder."),
@@ -255,6 +258,16 @@ function startZeichnen(s) {
   const klappeWarnung = s.klappe_folgt_nicht && h("div", { klasse: "karte", stil: "--farbe:var(--fehler)" }, h("h2", {}, "Klappe folgt nicht"),
     h("p", {}, "Die Rückmeldung passt nicht zur Sollstellung. Bitte Antrieb, Verdrahtung und Rückmeldung prüfen."));
 
+  const fu = s.fuehler;
+  const FUEHLER_TEXT = fu && { lernt: `lernt noch (${zahl(fu.proben)} von ${fu.proben_noetig} Messungen bei kaltem Ofen)`, ok: "in Ordnung", korrigiert: `Versatz ${zahl(fu.versatz, 1)} K, wird ausgeglichen`, auffaellig: "bitte prüfen" };
+  const fuehlerKarte = fu && (experte || fu.hinweise.length > 0) && h("div", { klasse: "karte", stil: fu.hinweise.length ? "--farbe:var(--fehler)" : null },
+    h("h2", {}, "Abgasfühler"),
+    fu.hinweise.map((t) => h("p", { klasse: "warnung" }, t)),
+    fu.ueberbrueckt && h("p", { klasse: "warnung" }, "Der Fühler liefert gerade nichts. Die App rechnet kurz mit dem letzten Wert weiter."),
+    h("p", {}, `Genauigkeit: ${FUEHLER_TEXT[fu.zustand]}`),
+    h("p", {}, fu.drift === null ? `Verschmutzung: lernt noch (${zahl(fu.abbraende)} von ${fu.abbraende_noetig} Abbränden)` : `Verschmutzung: ${zahl(fu.drift * 100)} % des gelernten Werts (unter 70 % oder über 140 % meldet sich die App)`),
+    h("p", { klasse: "leise" }, "Bei kaltem Ofen vergleicht die App den Fühler mit dem Wärmetauscher, im Abbrand mit der Wasserleistung."),
+    h("p", { stil: "margin-top:8px" }, h("button", { klasse: "textknopf", onclick: async () => { if (!confirm("Fühler getauscht oder umgebaut? Die App lernt die Vergleichswerte dann neu.")) return; try { await api("api/fuehler/neu_lernen", {}); toast("Die App lernt den Fühler neu."); aktualisieren(); } catch (f2) { melden(f2); } } }, "Fühler getauscht: neu lernen")));
   const band = h("div", { klasse: "karte", stil: `--farbe:${f}` }, h("div", { klasse: "etikett" }, "Ablauf"),
     h("div", { klasse: "band" }, s.phasenband.map((p) => h("span", { klasse: p === s.phase ? "aktiv" : "" }, p))));
 
@@ -262,11 +275,11 @@ function startZeichnen(s) {
   const leistungKarte = h("div", { klasse: "karte" }, h("div", { klasse: "zeile" },
     h("div", {}, h("div", { klasse: "etikett" }, "Leistung"),
       h("div", { klasse: "modus", role: "group", "aria-label": "Leistung" }, ["Eco", "Normal", "Power"].map((m) => h("button", { type: "button", "aria-pressed": String(m === s.leistung), onclick: () => leistungWaehlen(m) }, m))),
-      h("div", { klasse: "leise", stil: "margin-top:4px" }, `Ziel ${zahl(s.ziel)} °C`, s.leistung_eigen && s.leistung_live && s.leistung_live !== s.leistung ? ` · Automation läuft auf ${s.leistung_live}` : "", s.modus !== "betrieb" ? " · wirkt im Lauschen nicht auf den Ofen" : "")),
+      h("div", { klasse: "leise", stil: "margin-top:4px" }, `Ziel ${zahl(s.ziel)} °C`, s.leistung_eigen && s.leistung_live && s.leistung_live !== s.leistung ? ` · Automation läuft auf ${s.leistung_live}` : "", s.betrieb.stoerstellung ? " · wirkt nach dem Wiedereinschalten" : s.modus !== "betrieb" ? " · wirkt im Lauschen nicht auf den Ofen" : "")),
     h("div", {}, h("div", { klasse: "etikett" }, "Brennstoff"),
       h("div", { klasse: "modus", role: "group", "aria-label": "Brennstoff" }, ["Holz", "Briketts"].map((b) => h("button", { type: "button", "aria-pressed": String(b === s.brennstoff), onclick: () => brennstoffWaehlen(b) }, b))),
       h("div", { klasse: "leise", stil: "margin-top:4px" }, s.brikett_nachlauf_bis ? `Briketts glühen nach: Klappe offen bis mind. ${uhrzeit(s.brikett_nachlauf_bis)}` : "jederzeit umstellbar")),
-    h("div", {}, h("div", { klasse: "etikett" }, s.modus === "betrieb" ? "Die App steuert" : "Die App würde jetzt"), app ? h("div", {}, `${app.phase}, Klappe ${app.klappe} %`) : h("div", { klasse: "leise" }, "noch keine Berechnung")),
+    h("div", {}, h("div", { klasse: "etikett" }, s.betrieb.stoerstellung ? "Die App hält" : s.modus === "betrieb" ? "Die App steuert" : "Die App würde jetzt"), s.betrieb.stoerstellung ? h("div", {}, `Störstellung, Klappe ${zahl(s.betrieb.stoerstellung.klappe)} %`) : app ? h("div", {}, `${app.phase}, Klappe ${app.klappe} %`) : h("div", { klasse: "leise" }, "noch keine Berechnung")),
     s.tuerkontakt_vorhanden && s.tuer_offen !== null && h("div", {}, h("div", { klasse: "etikett" }, "Tür"), h("div", {}, s.tuer_offen ? "offen" : "geschlossen")),
     s.lueftung_frei !== null && h("div", {}, h("div", { klasse: "etikett" }, "Lüftung"), h("div", {}, s.lueftung_frei ? "frei" : "gesperrt"))));
 
@@ -297,7 +310,7 @@ function startZeichnen(s) {
   const einrichtung = s.einrichtung.length > 0 && h("div", { klasse: "karte" }, h("h2", {}, "Einrichtung noch nicht fertig"),
     h("p", { klasse: "leise" }, `${s.einrichtung.length === 1 ? "Eine Angabe fehlt" : `${s.einrichtung.length} Angaben fehlen`} noch. Ofenart, Puffer und Wärmeerzeuger stehen unter Anlage, die Sensoren unter Ein-/Ausgänge.`),
     h("p", { stil: "margin-top:10px" }, h("button", { klasse: "textknopf", onclick: () => gehe("anlage") }, "Zur Anlage"), " ", h("button", { klasse: "textknopf", onclick: () => gehe("eingaenge") }, "Zu den Ein-/Ausgängen")));
-  zeige(...[ansichtUmschalter(), einmessenStartKarte(s), fehlt,einrichtung, fehlerKarte, klappeWarnung, wasser, reinigung, leistungKarte, betriebKarte(s), karte, werte, dauerKarte, band, handKarte(s)].filter(Boolean));
+  zeige(...[ansichtUmschalter(), einmessenStartKarte(s), fehlt,einrichtung, fehlerKarte, klappeWarnung, wasser, fuehlerKarte, reinigung, leistungKarte, betriebKarte(s), karte, werte, dauerKarte, band, handKarte(s)].filter(Boolean));
 }
 
 // ---- Verlauf -----------------------------------------------------------

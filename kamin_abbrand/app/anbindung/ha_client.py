@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 from typing import Any, Awaitable, Callable, Iterable, Optional
 
@@ -270,6 +271,25 @@ class HaClient:
                     antwort.request_info, antwort.history, status=antwort.status,
                     message=f"Schreiben von {entity_id} fehlgeschlagen",
                 )
+
+    async def hole_gemeldet(self, entity_id: str) -> Optional[float]:
+        """Wann der Sensor zuletzt gemeldet hat, auch ohne neuen Wert. get_states gibt last_reported veraltet aus,
+        nur eine Vorlage liest den lebenden Stand. Liest nur. None, wenn HA keine Zeit nennt."""
+        if not _ENTITAET_MUSTER.fullmatch(entity_id):
+            return None
+        async with self._hole_sitzung().post(
+            f"{self._rest_url}/template",
+            json={"template": "{{ states['%s'].last_reported.timestamp() }}" % entity_id},
+            headers={"Authorization": f"Bearer {self._token}"},
+            timeout=aiohttp.ClientTimeout(total=self._rest_timeout_s),
+        ) as antwort:
+            if antwort.status >= 300:
+                return None
+            try:
+                zeit = float(await antwort.text())
+            except ValueError:
+                return None
+        return zeit if math.isfinite(zeit) else None
 
     async def hole_dienste(self) -> list[dict]:
         """Liest die Dienste von Home Assistant (nur lesen). Wirft aiohttp-Fehler oder TimeoutError."""

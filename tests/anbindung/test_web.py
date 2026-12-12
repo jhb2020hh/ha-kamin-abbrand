@@ -626,8 +626,8 @@ async def _abgas_unplausibel(ober, app, ha):
 
 async def _abgas_alt(ober, app, ha):
     await ober.post("/api/parameter", json={"name": "fuehler_timeout", "wert": 60})
-    await ha.aendern("sensor.a", "210", {"unit_of_measurement": "°C"}, zeit=time.time() - 3600)
-    ha.setzen("sensor.a", "210", {"unit_of_measurement": "°C"}, zeit=time.time() - 3600)
+    await ha.aendern("sensor.a", "211", {"unit_of_measurement": "°C"}, zeit=time.time() - 3600)
+    ha.setzen("sensor.a", "211", {"unit_of_measurement": "°C"}, zeit=time.time() - 3600)
     await warte_auf(lambda: time.time() - app.eingaenge.eintrag("sensor.a").gemeldet > 3000)
     app.parameter_neu_auffrischen()
 
@@ -697,7 +697,7 @@ def test_stillstehender_abgaswert_sperrt_nicht_solange_can_lebt(can_wert, can_vo
     mit_web(p)
 
 
-def test_eingeschaltete_automation_schaltet_die_app_beim_wechsel_aus_und_bei_lauschen_an():
+def test_eingeschaltete_automation_schaltet_die_app_beim_wechsel_aus_und_nie_wieder_an():
     async def p(ober, _, app, ha, tmp):
         await bereit_machen(ober, app, ha)
         await _automation_an(ober, app, ha)
@@ -706,10 +706,9 @@ def test_eingeschaltete_automation_schaltet_die_app_beim_wechsel_aus_und_bei_lau
         r = await einschalten(ober)
         assert r.status == 200 and app.modus == "betrieb"
         assert ha.automationsbefehle() == [("turn_off", AUTO)] and app.eingaenge.wert(AUTO) == "off"
-        assert app.speicher.automation_von_app_aus
         r = await ober.post("/api/betrieb", json={"modus": "lauschen"})
         assert r.status == 200 and app.modus == "lauschen"
-        assert ha.automationsbefehle() == [("turn_off", AUTO), ("turn_on", AUTO)] and not app.speicher.automation_von_app_aus
+        assert ha.automationsbefehle() == [("turn_off", AUTO)]
     mit_web(p)
 
 
@@ -800,7 +799,7 @@ def test_umschalten_sendet_push_betrieb():
         await app.benachrichtiger.abwarten()
         texte = [k["message"] for _, k in ha.gesendet()]
         assert any("steuert jetzt" in t for t in texte) and any(t.startswith("Lauschen") for t in texte)
-        assert all(k.get("data") == {"push": {"interruption-level": "time-sensitive"}} for _, k in ha.gesendet())
+        assert all("data" not in k for _, k in ha.gesendet())
     mit_web(p)
 
 

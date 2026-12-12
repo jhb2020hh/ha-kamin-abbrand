@@ -41,7 +41,7 @@ def test_abgas_steht_aber_druck_lebt_ist_frisch():
 
 
 def test_bei_feuer_gilt_die_kurze_grenze():
-    e = eingabe(t_alter_s=121, dp_alter_s=121)
+    e = eingabe(t_alter_s=181, dp_alter_s=181)
     assert signal_bewerten(e, Parameter(), ABBRAND) == SIGNAL_STUMM
 
 
@@ -60,7 +60,7 @@ def test_ohne_druckwert_keine_kurze_grenze():
 
 def test_stumm_im_abbrand_oeffnet_und_startet_sniffer_neu():
     s = steuerung(ABBRAND, t_maximum=220, t_phasenstart=100, i_anteil=40, klappe_soll=40)
-    e = s.schritt(eingabe(t_alter_s=130, dp_alter_s=130))
+    e = s.schritt(eingabe(t_alter_s=190, dp_alter_s=190))
     assert s.zustand.phase == STOERUNG and e.klappe == 100
     assert AKTION_SNIFFER_RESTART in e.aktionen and e.signal == SIGNAL_STUMM
 

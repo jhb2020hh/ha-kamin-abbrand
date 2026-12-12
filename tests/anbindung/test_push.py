@@ -82,7 +82,7 @@ def test_kern_stoerungen_gehen_nur_vom_fuehrenden_regelstand_raus():
         sendungen = ha.gesendet()
         assert [d for d, _ in sendungen] == ["notify.a"] * 2
         assert {k["title"] for _, k in sendungen} == {TITEL_STOERUNG, TITEL_ANHEIZFEHLER}
-        assert all(k["data"] == {"push": {"interruption-level": "time-sensitive"}} for _, k in sendungen)
+        assert all("data" not in k for _, k in sendungen)
     meldungen = [Meldung(TITEL_STOERUNG, "Kein Messwert"), Meldung(TITEL_ANHEIZFEHLER, "Feuer prüfen")]
     ablauf_mit(p, fabrik_mit(meldungen), {"stoerung": ["notify.a"]})
 

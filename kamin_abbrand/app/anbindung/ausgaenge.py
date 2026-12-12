@@ -276,12 +276,12 @@ class Ausgaenge:
     async def fuehler_neustart(self) -> bool:
         return await self.aktion(AKTION_SNIFFER_RESTART)
 
-    async def sicher_oeffnen(self) -> bool:
-        """Klappe auf 100 %, auch ohne Änderung, mit ein paar Versuchen."""
+    async def sicher_stellen(self, soll: float = 100) -> bool:
+        """Klappe auf eine feste Stellung, auch ohne Änderung, mit ein paar Versuchen."""
         if not self._rollen().get(KLAPPE):
             return False
         for versuch in range(SICHER_VERSUCHE):
-            if await self.klappe(100, self._uhr(), zwingen=True):
+            if await self.klappe(soll, self._uhr(), zwingen=True):
                 return True
             if versuch + 1 < SICHER_VERSUCHE:
                 await asyncio.sleep(self._sicher_pause_s)

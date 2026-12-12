@@ -174,7 +174,7 @@ def test_client_hat_keinen_weg_fuer_dienste():
     oeffentlich = {n for n in dir(HaClient) if not n.startswith("_")}
     # Dazu kommen: Dienste lesen, notify.<name> senden, das Schalten im Betrieb und die eine freigegebene
     # Automation aus- und einschalten, alle streng begrenzt (siehe unten).
-    assert oeffentlich == {"hole_zustaende", "hole_dienste", "laufen", "schliessen", "sende_notify",
+    assert oeffentlich == {"hole_zustaende", "hole_gemeldet", "hole_dienste", "laufen", "schliessen", "sende_notify",
                            "setze_schattensensor", "verbunden",
                            "schalte", "betrieb_aktiv", "betrieb_freigeben", "betrieb_sperren",
                            "automation_freigeben", "automation_freigegeben", "automation_schalten"}
