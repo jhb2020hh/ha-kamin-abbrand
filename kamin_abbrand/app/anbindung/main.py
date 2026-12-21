@@ -48,7 +48,7 @@ from anbindung.verlauf import LIVE_FELDER
 from anbindung.web import Webserver
 from kern import wartung
 from kern import wasser as kern_wasser
-from kern import abbrand_dauer
+from kern import abbrand_dauer, lernen
 from kern.wirtschaft import energie_nach_kwh, leistung_nach_kw
 from kern.einmessen import FERTIG, FEUER, KALT, KEIN_FEUER, NACHLEGEN, Ereignis
 from kern.phasen import TITEL_ANHEIZFEHLER, TITEL_STOERUNG, ZURUECK_IN_ABBRAND, nachlegen_im_abbrand
@@ -224,6 +224,7 @@ class App:
         self.einmess_ablage: Optional[einmess.Ablage] = (
             einmess.Ablage(speicher.pfad.parent / einmess.ORDNER) if speicher is not None else None)
         self.einmessung: Optional[einmess.Aufzeichnung] = None
+        self.lernstand = lernen.Lernstand()
         self._einmess_fehler = 0
         self._einmess_tuer_auf = False
         self._einmess_tuer_gemeldet = False
@@ -534,6 +535,9 @@ class App:
                 await self._neben("Dämpfung", self._daempfung_merken, steuerung.zustand, jetzt)
             if regelstand == NEU and self._betrieb and self.einmessen_handregelung:
                 ergebnis = self._einmessen_ergebnis(steuerung, ergebnis)
+            if regelstand == NEU:
+                # Rechnet nur mit: Weder Ergebnis noch Zustand ändern sich.
+                await self._neben("Lernen", self._lernen, eingaben, ergebnis)
             live = self._wirklicher_zustand(jetzt)
             if regelstand == self.fuehrender_regelstand:
                 await self._neben("Abbranddauer", self._dauer_verfolgen, live or ergebnis.zustand, jetzt)
@@ -627,10 +631,17 @@ class App:
     def _verlauf_schreiben(self, regelstand: str, eingaben: Any, t_roh: Optional[float], jetzt: float,
                            ergebnis: Any = None, fehler: Optional[str] = None) -> None:
         anzeige = self._anzeige()
+        if anzeige is not None and regelstand == NEU:
+            anzeige.update(lernen.werte(self.lernstand))
         if anzeige is not None and eingaben.t != t_roh:
             anzeige["t_roh"] = t_roh        # überbrückt oder um den Versatz korrigiert
         self.verlauf.schreiben(regelstand, eingaben, ergebnis, fehler=fehler,
                                live=self._wirklicher_zustand(jetzt), anzeige=anzeige)
+
+    def _lernen(self, eingaben: Any, ergebnis: Any) -> None:
+        """Lernen aus dem Maximum der Auflage, nur für Verlauf und Anzeige (kern/lernen.py)."""
+        lernen.beobachten(self.lernstand, eingaben, self.parameter_neu, ergebnis.zustand.phase, ergebnis.klappe,
+                          gestellt=self._betrieb)
 
     async def _neben(self, name: str, aufgabe: Callable[..., Any], *args: Any) -> None:
         """Anzeige, Statistik und Protokoll. Ein Fehler darin darf nie das Feuer kosten: eine volle Platte

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0
+
+- Neu: Die App lernt aus der höchsten Abgastemperatur jeder Auflage, zunächst nur zur Probe. Blieb die Spitze unter dem Ziel, berechnet sie ein erreichbares Ziel für diese Auflage. Fällt die Temperatur, obwohl die Klappe öffnet, merkt sie sich, dass das Holz ausgeht. An der Klappe ändert das nichts. Beides steht im Verlauf und in der Ansicht „Experte“ auf der Startseite.
+
 ## 0.6.0
 
 - Geändert: Die Regelung schaltest du jetzt auf der Seite „Service“ ein und aus. Auf der Startseite steht dazu nur noch etwas, wenn sie aus ist oder nach einer Störung.

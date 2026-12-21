@@ -11,7 +11,7 @@ from anbindung.buchfuehrung import EINSTELLUNGEN, SALDO, VORGABEN
 from anbindung.einstellungen import AUSGANG, HAND_DAUERN_MIN, ROLLEN
 from anbindung.verlauf import (aenderungen_lesen, proben_lesen, regler_proben,  # noqa: F401
                                regler_zeitraeume, verlauf_lesen)
-from kern import abbrand_dauer, wartung, wirtschaft
+from kern import abbrand_dauer, lernen, wartung, wirtschaft
 from kern.wirtschaft import leistung_nach_kw
 from kern.typen import (ABBRAND, ABKUEHLEN, ANHEIZEN, ANHEIZFEHLER, AUSBRAND, BRIKETTS, GLUT, NEU, PARITAET,
                         SIGNAL_FRISCH, SIGNAL_STUMM, STANDBY, STOERUNG, TUER_OFFEN, WARTUNG)
@@ -305,6 +305,7 @@ def status(app: Any, jetzt: Optional[float] = None) -> dict:
         "gradient": app.letzte_eingaben.g if app.letzte_eingaben else None,
         "t_maximum": z.t_maximum if z else None,
         "phase_seit": z.phase_seit if z else None,
+        "lernen": lernen.werte(app.lernstand) or None,
         "abbrand_dauer": _dauer_zeigen(app, jetzt, p.t_glut),
         "lueftung_frei": {"on": True, "off": False}.get(ein.wert(_rolle(app, "lueftung"))),
         "klappe_folgt_nicht": _klappe_folgt_nicht(app),

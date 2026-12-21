@@ -279,6 +279,8 @@ function startZeichnen(s) {
       `${zahl(s.reinigung.gefahren_h, 0)} von ${zahl(s.reinigung.intervall_h, 0)} Brennstunden`, s.reinigung.gefahren_h / Math.max(s.reinigung.intervall_h, 1) * 100),
     experte && s.gradient !== null && s.gradient !== undefined && wertKarte("Gradient", zahl(s.gradient, 1), "K/min"),
     experte && s.i_anteil !== null && wertKarte("I-Anteil", zahl(s.i_anteil, 1), "%", "Integralanteil des Reglers"),
+    experte && s.feuer && s.lernen && s.lernen.lern_ziel !== undefined && wertKarte("Gelerntes Ziel", zahl(s.lernen.lern_ziel), "°C",
+      `rechnet nur mit · Spitze ${zahl(s.lernen.lern_spitze)} °C` + (s.lernen.lern_holz_ende !== undefined ? ` · Holz geht aus seit ${new Date(s.lernen.lern_holz_ende * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr` : "")),
     experte && s.feuer && s.t_maximum !== null && wertKarte("T-Maximum Phase", zahl(s.t_maximum), "°C", s.phase_seit !== null ? `Phase seit ${new Date(s.phase_seit * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr` : null));
 
   const ad = s.abbrand_dauer;
