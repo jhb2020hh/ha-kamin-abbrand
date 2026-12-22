@@ -52,6 +52,13 @@
 .legende { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .84rem; color: var(--muted); margin-top: 12px }
 .legende button { font: inherit; color: var(--fg); background: var(--grid); border: 1px solid transparent; border-radius: 999px; min-height: 36px; padding: 6px 13px; cursor: pointer; touch-action: manipulation }
 .legende i { width: 14px; margin-right: 7px }
+/* Ereignisse unterscheiden sich in der Form: Die Tür ist ein Balken, die Auflage ein senkrechter Strich mit Dreieck. */
+.grafik .tuer-band { fill: var(--tuer) }
+.grafik .auflage line { stroke: var(--fg); stroke-width: 1.5px } .grafik .auflage path { fill: var(--fg) }
+.legende i.zeichen-tuer { border-top-width: 7px; vertical-align: 1px }
+.legende i.zeichen-auflage { width: 9px; height: 14px; border: 0; vertical-align: -2px; margin-right: 8px; background: var(--fg);
+  clip-path: polygon(0 0, 100% 0, 58% 45%, 58% 100%, 42% 100%, 42% 45%) }
+.legende button[aria-pressed="false"] i.zeichen-auflage { background: var(--muted); opacity: .6 }
 .legende button[aria-pressed="false"] { background: none; border-color: var(--line); color: var(--muted); text-decoration: line-through } .legende button[aria-pressed="false"] i { border-top-color: var(--muted); opacity: .6 }
 .zeitwahl { display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--grid) }
 .zeitwahl button { font: inherit; color: var(--fg); background: none; border: 0; border-radius: 7px; min-height: 34px; min-width: 62px; padding: 4px 12px; cursor: pointer; touch-action: manipulation }

@@ -543,7 +543,10 @@ class App:
                 await self._neben("Auflagenzählung", self._auflage_pruefen, eingaben, ergebnis, nachgelegt, jetzt)
                 await self._neben("Abbranddauer", self._dauer_verfolgen, live or ergebnis.zustand, jetzt,
                                   self._auflage_beleg)
-            await self._neben("Verlauf", self._verlauf_schreiben, regelstand, eingaben, t_roh, jetzt, ergebnis)
+            marke = ((self.auflage.holz_um, self._auflage_beleg)
+                     if regelstand == self.fuehrender_regelstand and self._auflage_beleg is not None else None)
+            await self._neben("Verlauf", self._verlauf_schreiben, regelstand, eingaben, t_roh, jetzt, ergebnis, None,
+                              marke)
             self.letzte[regelstand] = (ergebnis, jetzt)
             self.letzte_eingaben = eingaben
             if regelstand == NEU and self._betrieb:
@@ -628,12 +631,15 @@ class App:
         return ruht
 
     def _verlauf_schreiben(self, regelstand: str, eingaben: Any, t_roh: Optional[float], jetzt: float,
-                           ergebnis: Any = None, fehler: Optional[str] = None) -> None:
+                           ergebnis: Any = None, fehler: Optional[str] = None,
+                           marke: Optional[tuple[float, str]] = None) -> None:
         anzeige = self._anzeige()
         if anzeige is not None and regelstand == NEU:
             anzeige.update(lernen.werte(self.lernstand))
         if anzeige is not None and eingaben.t != t_roh:
             anzeige["t_roh"] = t_roh        # überbrückt oder um den Versatz korrigiert
+        if anzeige is not None and marke is not None:
+            anzeige["auflage_um"], anzeige["auflage_art"] = marke     # in dieser Zeile wurde eine Auflage gebucht
         self.verlauf.schreiben(regelstand, eingaben, ergebnis, fehler=fehler,
                                live=self._wirklicher_zustand(jetzt), anzeige=anzeige)
 
@@ -1052,6 +1058,8 @@ class App:
         """Umgestellt, während die gebuchte Auflage noch im Abbrand ist: Sie zählt für den neuen Brennstoff."""
         stand = self.letzte.get(self.fuehrender_regelstand)
         if (self.buchfuehrung is None or self.auflage.letzte is None or stand is None
+                # Die neue Auflage ist noch nicht gebucht, die letzte gebuchte gehört zum alten Brennstoff.
+                or auflage.steht_aus(self.auflage)
                 # Über die Temperatur gebucht: Die Auflage heizt noch an.
                 or (stand[0].zustand.phase != ABBRAND and self.auflage.anheiz_um is None)):
             return
@@ -1574,16 +1582,18 @@ class App:
         mit_kontakt = bool(self.tuerkontakt_vorhanden() and self.speicher and self.speicher.rollen.get("tuer"))
         parameter = self.parameter_neu if self.fuehrender_regelstand == NEU else self.eingaenge.parameter
         vorher = self.auflage.anheiz_um
+        # In „neu“ steht die Wahl auch in den Eingaben, die von „paritaet“ kennen sie nicht.
+        brennstoff = eingaben.brennstoff if self.fuehrender_regelstand == NEU else self.brennstoff
         self._auflage_beleg = auflage.schritt(
             self.auflage, parameter, jetzt, eingaben.t, eingaben.tuer_offen, ergebnis.zustand.phase,
-            ergebnis.uebergang, nachgelegt, mit_kontakt)
+            ergebnis.uebergang, nachgelegt, mit_kontakt, brennstoff)
         if self.speicher is not None and self.auflage.anheiz_um != vorher:
             um = self.auflage.anheiz_um
             self.speicher.daten["auflage_anheiz_um"] = None if um is None else [um, self.auflage.anheiz_zu]
             self.speicher.speichern()
 
     def _tuer_merken(self, tuer_offen: Optional[bool], jetzt: float) -> None:
-        auflage.tuer_merken(self.auflage, jetzt, tuer_offen)
+        auflage.tuer_merken(self.auflage, jetzt, tuer_offen, self.brennstoff)
 
     def _auflage_buchen(self, jetzt: float) -> None:
         """Wann eine Auflage zählt, entscheidet kern/auflage.py am führenden Regelstand."""

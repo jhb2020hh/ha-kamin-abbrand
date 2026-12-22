@@ -1,6 +1,8 @@
 """Auflagen über den Temperaturanstieg in der App: Buchung, Neustart, Brennstoff, Anzeige, Fehler."""
 from anbindung.main import App
+from anbindung.verlauf import verlauf_lesen
 from kern import auflage
+from kern.phasen import ZURUECK_IN_ABBRAND
 from kern.typen import ABBRAND, ANHEIZEN, AUSBRAND, BRIKETTS, PARITAET, TUER_OFFEN, Ergebnis
 from test_buchfuehrung_app import auflagen, einrichten
 from test_push import ablauf_mit, lauf
@@ -18,7 +20,10 @@ class Drehbuch:
         alt, neu = z.phase, self.phasen.pop(0) if self.phasen else z.phase
         if neu != alt:
             z.phase, z.phase_seit = neu, float(int(eingaben.jetzt))
-        return Ergebnis(zustand=z, klappe=50, uebergang=(alt, neu) if neu != alt else None)
+        regel = None
+        if (alt, neu) == (TUER_OFFEN, ABBRAND):
+            regel, z.nachgelegt_seit = ZURUECK_IN_ABBRAND, float(int(eingaben.jetzt))
+        return Ergebnis(zustand=z, klappe=50, regel=regel, uebergang=(alt, neu) if neu != alt else None)
 
 
 def fabrik(phasen):
@@ -107,3 +112,24 @@ def test_fehler_in_der_zaehlung_haelt_die_klappe_nicht_an(monkeypatch):
         assert gestellt == [50]
         assert any("Auflagenzählung fehlgeschlagen" in m["text"] for m in app.meldungen)
     ablauf_mit(p, fabrik([]), {})
+
+
+def test_nachgelegt_wird_erst_beim_anstieg_gebucht_und_gemeldet():
+    async def p(app, ha, s):
+        einrichten(s)
+        meldungen = lambda: [m["text"] for m in app.meldungen if "Nachgelegt" in m["text"]]
+        await feuer(app, ha, s, (0, 200.0, False), (60, 250.0, False), (900, 250.0, True), (906, 220.0, False))
+        assert auflagen(app) == 1 and meldungen() == []         # die erste: Anheizen → Abbrand
+        app.brennstoff_setzen(BRIKETTS)                         # die neue steht noch aus: nichts umbuchen
+        zeile = next(iter(app.buchfuehrung.tage.values()))
+        assert not zeile.get("brikett_auflagen")
+        app.brennstoff_setzen("Holz")
+        await feuer(app, ha, s, (1100, 275.0, False))
+        assert auflagen(app) == 2
+        assert meldungen() == ["Nachgelegt im Abbrand (1. Mal), ohne Anheizen"]
+        assert app.dauer.nachlegen == 1
+        # Im Verlauf steht die Marke dort, wo die Tür der zweiten Auflage schloss, nicht erst bei der Buchung.
+        marken = verlauf_lesen(app.verlauf._ordner, 1, app._uhr() + 1)["auflagen"]
+        assert [m["art"] for m in marken] == ["abbrand", "nachlegen"]
+        assert marken[1]["zeit"] - marken[0]["zeit"] > 600 and app._uhr() - marken[1]["zeit"] >= 190
+    ablauf_mit(p, fabrik([ANHEIZEN, ABBRAND, TUER_OFFEN, ABBRAND, ABBRAND]), {})

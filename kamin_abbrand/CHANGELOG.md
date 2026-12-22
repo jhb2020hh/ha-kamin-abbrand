@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.2
+
+- Geändert: Legst du Holz im laufenden Abbrand nach, erkennt die App das mit Türkontakt am Anstieg der Abgastemperatur, nicht mehr daran, wie lange die Tür offen war. Kurzes Nachlegen fehlt nicht mehr, langes Schauen zählt nicht. „Nachgelegt im Abbrand“ erscheint deshalb erst, wenn die Temperatur gestiegen ist. Bei Briketts bleibt alles wie bisher, an der Regelung ändert sich nichts.
+- Neu: Die Verlaufsgrafik zeigt Türöffnungen und Auflagen, beides lässt sich unter der Grafik einzeln ausblenden.
+
 ## 0.7.1
 
 - Korrigiert: Eine Auflage fehlte, wenn das Feuer nach dem Nachlegen den Abbrand nicht erreichte. Mit Türkontakt zählt sie jetzt auch, wenn das Abgas nach dem Schließen der Tür deutlich steigt. Auflagen, Holzkosten und Abbrand-Dauer können dadurch höher ausfallen als bisher, frühere Tage bleiben unverändert.

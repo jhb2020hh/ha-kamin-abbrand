@@ -143,6 +143,8 @@ class Ruhefilter:
     @staticmethod
     def ruhig(zeile: dict) -> bool:
         ein, ergebnis = zeile["eingaben"], zeile.get("ergebnis") or {}
+        if (zeile.get("anzeige") or {}).get("auflage_um") is not None:
+            return False        # Die Zeile trägt die Marke einer Auflage.
         if zeile.get("fehler") or ein.get("ausloeser", "tick") != "tick" or ein.get("tuer_offen"):
             return False
         if ergebnis.get("uebergang") or ergebnis.get("meldungen") or ergebnis.get("aktionen") or ergebnis.get("regel"):

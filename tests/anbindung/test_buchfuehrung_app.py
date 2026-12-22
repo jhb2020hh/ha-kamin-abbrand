@@ -56,9 +56,11 @@ def test_auflage_ohne_tueroeffnung_zaehlt_nicht_und_schueren_auch_nicht():
         zeit[0] += 1800
         await lauf(app, (PARITAET,))
         assert auflagen(app) == 1                        # Glut flammt auf, die Tür blieb zu: kein Holz
+        app.auflage.phase = "Glut"                       # Öffnen aus dem Abbrand zählt am Anstieg, ohne Sperre
         app._tuer_merken(True, zeit[0] - 1500)
         await lauf(app, (PARITAET,))
         assert auflagen(app) == 1                        # Tür 5 min nach der Auflage: geschürt
+        app.auflage.phase = "Glut"
         app._tuer_merken(True, zeit[0])
         await lauf(app, (PARITAET,))
         assert auflagen(app) == 2

@@ -46,8 +46,10 @@ def test_nachlegen_im_abbrand_bucht_eine_auflage():
 
 
 def test_schuersperre_gilt_auch_im_abbrand():
+    """Nur noch bei Briketts: Mit Holz zählt für Öffnungen aus dem Abbrand der Anstieg, ohne Sperre."""
     async def p(app, ha, s):
         einrichten(s)
+        app.brennstoff_setzen(BRIKETTS)
         zeit = [T0]
         mit_tuer(app, s, zeit)
         await lauf(app, (PARITAET,))

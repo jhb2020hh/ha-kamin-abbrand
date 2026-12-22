@@ -62,6 +62,16 @@ function schriftAuf(hex) {
   const [r, g, b] = m.slice(1).map((w) => { const c = parseInt(w, 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
   return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) >= 4.5 ? "#fff" : "#000";
 }
+// ---- Ereignisse: Türöffnungen [von, bis] und Auflagen {zeit, art} ----
+const auflageName = (a) => a.art === "nachlegen" ? "Nachgelegt" : "Auflage";
+const tuerText = ([von, bis]) => { const s = Math.max(1, Math.round(bis - von)); return `Tür offen ${s < 90 ? `${s} s` : `${Math.round(s / 60)} min`}`; };
+// Was zum Messpunkt i gehört: auch eine Öffnung von wenigen Sekunden zwischen zwei Punkten. toleranz (in Sekunden)
+// ist die Treffbreite auf dem Bildschirm: Mit dem Finger trifft niemand einen einzelnen Punkt.
+function ereignisTexte(zeiten, i, tueren, auflagen, toleranz = 0) {
+  const z = zeiten[i], bei = (e) => naechsterIndex(zeiten, e) === i || Math.abs(e - z) <= toleranz;
+  return [...(tueren || []).filter((t) => bei(t[0]) || (z >= t[0] - toleranz && z <= t[1] + toleranz)).map(tuerText),
+    ...(auflagen || []).filter((a) => bei(a.zeit)).map(auflageName)];
+}
 const uhrKurz = (z) => new Date(z * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
 
 // ---- Grafik ------------------------------------------------------------
@@ -78,6 +88,7 @@ function textBreite(text, schrift) {
 }
 /* Ablesezeile und Grafik in echten Pixeln. Liefert ein Element mit setzen(daten, optionen), melden(text), neuZeichnen().
    Optionen (alle frei): reihen; von/bis als Zeitraum statt des Datenbereichs; tuer (Band aus d.tuer); leer (Hinweis ohne Daten);
+   tueren [[von, bis]] als Band und auflagen [{zeit, art}] als Linie mit Dreieck;
    bezug(zeit, istLetzter) → Text neben der Uhrzeit; marker [{zeit, text, titel}]; zusatz(g) zeichnet eigene Ebenen;
    tipp(zeit) beim Antippen einer freien Stelle (oder Eingabetaste); griff(g, x, y, ziel, finger) → null oder
    {zeit, ziehen(zeit), fertig(zeit), antippen(), abbruch()}. */
@@ -101,7 +112,7 @@ function grafik(daten, optionen = {}) {
   const aktiveReihen = () => (o.reihen || REIHEN).filter((r) => reiheDa(d, r));
   const schmal = () => (breite || innerWidth - 60) < 560;
   const aufbau = () => {
-    const an = aktiveReihen(), sch = schmal() ? 0 : 1, tuer = !!o.tuer && (d.tuer || []).includes(1);
+    const an = aktiveReihen(), sch = schmal() ? 0 : 1, tuer = (!!o.tuer && (d.tuer || []).includes(1)) || (o.tueren || []).length > 0;
     let y = 22 + (tuer ? 9 : 0);
     const felder = GRAFIK_FELDER.filter((f) => an.some((r) => r.feld === f.k)).map((f) => {
       const oben = y + 24, hoehe = f.hoehe[sch]; y = oben + hoehe;
@@ -127,7 +138,9 @@ function grafik(daten, optionen = {}) {
       h("div", { klasse: "ablese-name" }, h("i", { klasse: f.r.strich ? "gestrichelt" : "" }), f.r.kurz && !f.r.zu ? f.r.kurz : f.r.name),
       h("div", { klasse: "ablese-wert" }, f.wert, h("small", {}, f.r.einheit)), f.unter && f.klein)));
   };
-  const werteText = (i) => [uhrKurz(zeiten()[i]), (d.phase || [])[i], ...aktiveReihen().map((r) => { const v = (d[r.k] || [])[i]; return v === null || v === undefined ? null : `${r.name} ${zahl(v, r.stellen || 0)} ${r.einheit}`; })].filter(Boolean).join(", ");
+  const ereignisse = (i) => ereignisTexte(zeiten(), i, o.tueren, o.auflagen,
+    bild ? 5 * (bild.bis - bild.von) / (bild.rechts - bild.links) : 0);   // 5 px nach beiden Seiten
+  const werteText = (i) => [uhrKurz(zeiten()[i]), (d.phase || [])[i], ...ereignisse(i), ...aktiveReihen().map((r) => { const v = (d[r.k] || [])[i]; return v === null || v === undefined ? null : `${r.name} ${zahl(v, r.stellen || 0)} ${r.einheit}`; })].filter(Boolean).join(", ");
   const ansagen = () => {
     const i = index();
     if (i < 0) return;
@@ -156,13 +169,16 @@ function grafik(daten, optionen = {}) {
       if (da) p.el.setAttribute("transform", `translate(${px.toFixed(1)} ${p.y(v).toFixed(1)})`);
     }
     bild.faden.setAttribute("visibility", fest ? "visible" : "hidden");
-    const fx = Math.min(Math.max(px, 23), breite - 23);      // Mitte der Zeitfahne, Marken darunter weichen ihr aus
-    for (const m of bild.zeitTexte) m.el.setAttribute("visibility", fest && Math.abs(m.xm - fx) < 42 ? "hidden" : "visible");
+    const fahnentext = [uhrKurz(z), ...ereignisse(i)].join(" · ");
+    const halb = Math.min(Math.max(23, Math.ceil(textBreite(fahnentext, "600 12px system-ui, sans-serif") / 2) + 7), breite / 2);
+    const fx = Math.min(Math.max(px, halb), breite - halb);   // Mitte der Zeitfahne, Marken darunter weichen ihr aus
+    for (const m of bild.zeitTexte) m.el.setAttribute("visibility", fest && Math.abs(m.xm - fx) < halb + 19 ? "hidden" : "visible");
     if (fest) {
       bild.linie.setAttribute("transform", `translate(${px.toFixed(1)} 0)`);
       bild.linie.setAttribute("visibility", finger && finger.griff ? "hidden" : "inherit");
       bild.fahne.setAttribute("transform", `translate(${fx.toFixed(1)} 0)`);
-      bild.fahnenText.textContent = uhrKurz(z);
+      bild.fahnenKasten.setAttribute("x", -halb); bild.fahnenKasten.setAttribute("width", 2 * halb);
+      bild.fahnenText.textContent = fahnentext;
     }
   };
   const waehlen = (z) => { wahl = z; zeigen(); spaeterAnsagen(); };
@@ -198,9 +214,17 @@ function grafik(daten, optionen = {}) {
       band.append(s("rect", { x: x0, y: 0, width: Math.max(w - 1, 1), height: 20, rx: w > 8 ? 3 : 0, style: `fill:var(${name})` }));
       if (w > 24 && textBreite(p.phase, "600 11px system-ui, sans-serif") + 8 <= w) band.append(s("text", { x: x0 + (w - 1) / 2, y: 14, "text-anchor": "middle", class: "phase-text", fill: schriftAuf(farbe(name)) }, p.phase));
     }
-    if (a.tuer) for (let i = 0; i < n; i++) if (d.tuer[i] === 1 && d.tuer[i - 1] !== 1) {
+    if (o.tuer && d.tuer) for (let i = 0; i < n; i++) if (d.tuer[i] === 1 && d.tuer[i - 1] !== 1) {
       let j = i; while (j + 1 < n && d.tuer[j + 1] === 1) j++;
       band.append(s("rect", { x: x(zs[i]), y: 23, width: Math.max(x(zs[Math.min(j + 1, n - 1)]) - x(zs[i]), 2), height: 5, style: "fill:var(--tuer)" }));
+    }
+    for (const [t0, t1] of o.tueren || []) {
+      if (t1 < von || t0 > bis) continue;
+      const w = Math.max(x(Math.min(t1, bis)) - x(Math.max(t0, von)), 3);       // wenige Sekunden bleiben sichtbar
+      const x0 = Math.min(x(Math.max(t0, von)), breite - R - w);
+      const r = s("rect", { x: x0.toFixed(1), y: 22, width: w.toFixed(1), height: 7, class: "tuer-band" });
+      r.append(s("title", {}, `${tuerText([t0, t1])}, ${uhrKurz(t0)}`));
+      band.append(r);
     }
     svg.append(band);
 
@@ -250,15 +274,29 @@ function grafik(daten, optionen = {}) {
       if (m.titel) e.append(s("title", {}, m.titel));
       svg.append(e);
     }
+    // Auflagen: durchgezogene Linie mit Dreieck, der Text entfällt, wenn es eng wird.
+    let letzteAuflage = -99;
+    for (const m of [...(o.auflagen || [])].sort((p, q) => p.zeit - q.zeit)) {
+      if (m.zeit < von || m.zeit > bis) continue;
+      const xm = x(m.zeit), oben = a.felder[0].oben, y0 = a.felder[0].unten - 6, e = s("g", { class: "auflage" });
+      e.append(s("line", { x1: xm, x2: xm, y1: oben, y2: a.plotUnten }), s("path", { d: `M${(xm - 5).toFixed(1)} ${oben - 6}h10l-5 8z` }),
+        s("title", {}, `${auflageName(m)}, ${uhrKurz(m.zeit)}`));
+      if (xm - letzteAuflage >= 13) {
+        letzteAuflage = xm;
+        schrift.append(s("text", { x: xm, y: y0, dy: xm > breite - R - 14 ? -4 : 11, transform: `rotate(-90 ${xm.toFixed(1)} ${y0})`, class: "marke-text" }, auflageName(m)));
+      }
+      svg.append(e);
+    }
     svg.append(linien);
     const linie = s("line", { x1: 0, x2: 0, y1: 20, y2: a.plotUnten, class: "faden" }), fahnenText = s("text", { y: a.plotUnten + 18, "text-anchor": "middle" });
     const fahne = s("g", { class: "fahne" }), faden = s("g", { visibility: "hidden" });
-    fahne.append(s("rect", { x: -23, y: a.plotUnten + 4, width: 46, height: 20, rx: 4 }), fahnenText);
+    const fahnenKasten = s("rect", { x: -23, y: a.plotUnten + 4, width: 46, height: 20, rx: 4 });
+    fahne.append(fahnenKasten, fahnenText);
     faden.append(linie, fahne);
     svg.append(faden, ...punkte.map((p) => p.el), g.ebene);
     if (o.zusatz) o.zusatz(g);
     svg.append(schrift);
-    bild = { ...g, g, zeitTexte, punkte, faden, linie, fahne, fahnenText };
+    bild = { ...g, g, zeitTexte, punkte, faden, linie, fahne, fahnenText, fahnenKasten };
     buehne.replaceChildren(svg);
     zeigen();
     if (document.activeElement !== buehne) ansagen();      // Nachführen soll den Screenreader nicht sprechen lassen.
@@ -373,7 +411,13 @@ function grafik(daten, optionen = {}) {
 }
 // Schalter für die Linien, zugleich Legende. Reihen ohne Daten kommen gar nicht vor.
 const reihenSchalter = (reihen, istAn, umschalten) => reihen.map((r) => h("button", { type: "button", stil: `--c:var(${r.farbe})`, "data-k": r.k, "aria-pressed": String(istAn(r)),
-  title: "Ein- oder ausblenden", onclick: () => umschalten(r) }, h("i", { klasse: r.strich ? "gestrichelt" : "" }), r.name));
+  title: "Ein- oder ausblenden", onclick: () => umschalten(r) }, h("i", { klasse: r.zeichen || (r.strich ? "gestrichelt" : "") }), r.name));
+// Schalter für die Ereignisse, gemerkt wie die Linien.
+const EREIGNISSE = [
+  { k: "tueren", name: "Tür offen", farbe: "--tuer", zeichen: "zeichen-tuer", bis: (t) => t[1], von: (t) => t[0] },
+  { k: "auflagen", name: "Auflage", farbe: "--fg", zeichen: "zeichen-auflage", bis: (a) => a.zeit, von: (a) => a.zeit },
+];
+const ereignisDa = (d, e, von, bis) => ((d && d[e.k]) || []).some((x) => e.bis(x) >= von && e.von(x) <= bis);
 
 // ---- Verlauf: Seite ----------------------------------------------------
 const VERLAUF_STUNDEN = [1, 3, 6, 12];      // Der Server liefert höchstens 12 h (MAX_STUNDEN in web.py).
@@ -403,6 +447,8 @@ async function verlaufZeichnen() {
     // Immer der ganze gewählte Zeitraum bis jetzt. Geht die Uhr des Geräts falsch, zählt der letzte Messwert.
     const bis = letzte === undefined || (jetzt > letzte && jetzt - letzte < spanne) ? jetzt : letzte;
     return { reihen: REIHEN.filter((r) => !verlaufAus.has(r.k)), von: bis - spanne, bis, bezug: verlaufBezug,
+      tueren: verlaufAus.has("tueren") ? [] : (daten.tueren || []).filter((t) => t[1] >= bis - spanne),
+      auflagen: verlaufAus.has("auflagen") ? [] : daten.auflagen,
       leer: `In ${daten.stunden === 1 ? "der letzten Stunde" : `den letzten ${daten.stunden} Stunden`} gibt es keine Messwerte.` };
   };
   const bild = h("div", { klasse: "verlauf-laden leise" }, "Wird geladen …");
@@ -411,7 +457,8 @@ async function verlaufZeichnen() {
   const zeichnen = () => {
     if (kurve) kurve.setzen(daten, optionen());
     else { kurve = grafik(daten, optionen()); bild.replaceWith(kurve); }
-    const da = REIHEN.filter((r) => reiheDa(daten, r)), alt = [...legende.children];
+    const o = optionen();
+    const da = [...REIHEN.filter((r) => reiheDa(daten, r)), ...EREIGNISSE.filter((e) => ereignisDa(daten, e, o.von, o.bis))], alt = [...legende.children];
     // Dieselben Schalter weiterverwenden: Das Nachführen darf weder Fokus noch Antippen stören.
     if (alt.length === da.length && alt.every((b, i) => b.dataset.k === da[i].k)) alt.forEach((b) => b.setAttribute("aria-pressed", String(!verlaufAus.has(b.dataset.k))));
     else legende.replaceChildren(...reihenSchalter(da, (r) => !verlaufAus.has(r.k), (r) => { if (verlaufAus.has(r.k)) verlaufAus.delete(r.k); else verlaufAus.add(r.k); verlaufAusMerken(); zeichnen(); }));

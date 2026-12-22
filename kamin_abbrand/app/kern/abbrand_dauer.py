@@ -104,6 +104,8 @@ def fortschreiben(s: DauerStand, phase: str, phase_seit: float, jetzt: float, ta
         _phase_wechseln(s, alt, phase, wann, beleg)
     if beleg == auflage.NACHLEGEN and s.laeuft:
         s.nachlegen += 1
+        # Erst beim Anstieg gebucht, schon Ausbrand: Ein späteres Aufflackern ist kein neuer Abbrand.
+        s.per_temperatur = s.per_temperatur or phase != ABBRAND
     elif beleg == auflage.TEMPERATUR and phase != ABBRAND:
         _zweite_auflage(s)
         _bestaetigen(s, jetzt)

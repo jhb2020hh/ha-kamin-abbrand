@@ -574,14 +574,15 @@ def test_ausduennen_behaelt_spitzen_phasenwechsel_anfang_und_ende(tmp_path):
     assert d["zeit"][0] == beginn and d["zeit"][-1] == beginn + 5 * (n - 1) and d["zeit"] == sorted(d["zeit"])
     i = d["phase"].index("Tür offen")
     assert d["zeit"][i] == beginn + 25000 and d["zeit"][i - 1] == beginn + 24995 and d["zeit"][i + 2] == beginn + 25010
-    assert {len(reihe) for reihe in d.values()} == {len(d["zeit"])}
+    assert {len(reihe) for name, reihe in d.items() if name not in ("tueren", "auflagen")} == {len(d["zeit"])}
 
 
 def test_zug_fehlt_ohne_rolle(tmp_path):
     alter_tag(tmp_path, HEUTE)
     assert verlauf_lesen(tmp_path, 3, JETZT)["zug"][0] == pytest.approx(9.12, abs=0.01)
     d = verlauf_lesen(tmp_path, 3, JETZT, mit_zug=False)
-    assert "zug" not in d and set(d) == {"zeit", "t", "ziel", "twt", "klappe", "klappe_ist", "leistung", "pumpe", "phase"}
+    assert "zug" not in d and set(d) == {"zeit", "t", "ziel", "twt", "klappe", "klappe_ist", "leistung", "pumpe", "phase", "tueren",
+                                        "auflagen"}
 
 
 def test_rechte_kante_der_grafik_ist_auch_bei_kaltem_ofen_aktuell(tmp_path):
@@ -596,3 +597,41 @@ def test_rechte_kante_der_grafik_ist_auch_bei_kaltem_ofen_aktuell(tmp_path):
 def test_ordner_fehlt(tmp_path):
     assert verlauf_lesen(tmp_path / "x", 1, JETZT)["zeit"] == [] and verlauf_mb(tmp_path / "x") == 0.0
     assert verlauf(tmp_path / "x").pflegen() is True and not os.path.exists(tmp_path / "x")
+
+
+def test_kurze_tueroeffnung_und_auflage_ueberleben_das_ausduennen(tmp_path):
+    v = verlauf(tmp_path)
+    offen = {300, 310, 1795}        # 10 s offen, geschlossen ab 320; am Ende noch offen
+    for k in sorted({*range(0, 1800, 20), *offen, 320}):
+        marke = anzeige(auflage_um=JETZT - 1800 + 320, auflage_art="temperatur") if k == 600 else anzeige()
+        v.schreiben(NEU, Eingaben(jetzt=JETZT - 1800 + k, t=200.0, tuer_offen=k in offen), ergebnis(), anzeige=marke)
+    d = verlauf_lesen(tmp_path, 1, JETZT, max_punkte=20)
+    anfang = JETZT - 1800
+    assert len(d["zeit"]) <= 25
+    assert d["tueren"] == [[anfang + 300, anfang + 320], [anfang + 1795, anfang + 1795]]
+    assert d["auflagen"] == [{"zeit": anfang + 320, "art": "temperatur"}]
+
+
+def test_luecke_im_verlauf_ist_keine_durchgehend_offene_tuer(tmp_path):
+    v = verlauf(tmp_path)
+    for k, auf in ((0, True), (10, True), (900, True), (905, False), (2000, False)):
+        v.schreiben(NEU, Eingaben(jetzt=JETZT - 3000 + k, t=200.0, tuer_offen=auf), ergebnis())
+    anfang = JETZT - 3000
+    assert verlauf_lesen(tmp_path, 1, JETZT)["tueren"] == [[anfang, anfang + 10], [anfang + 900, anfang + 905]]
+
+
+def test_marke_bei_paritaet_bleibt_trotz_zeile_von_neu(tmp_path):
+    v = verlauf(tmp_path)
+    v.schreiben(NEU, Eingaben(jetzt=JETZT - 60, t=200.0), ergebnis())
+    v.schreiben("paritaet", Eingaben(jetzt=JETZT - 59, t=200.0), ergebnis(),
+                anzeige={"auflage_um": JETZT - 90, "auflage_art": "nachlegen"})
+    d = verlauf_lesen(tmp_path, 1, JETZT)
+    assert d["zeit"] == [JETZT - 60] and d["auflagen"] == [{"zeit": JETZT - 90, "art": "nachlegen"}]
+
+
+def test_zeile_mit_auflage_laesst_der_ruhefilter_nie_aus(tmp_path):
+    v = verlauf(tmp_path)
+    for k in (0, 5, 10):
+        marke = {"auflage_um": JETZT - 100, "auflage_art": "abbrand"} if k == 5 else None
+        v.schreiben(NEU, Eingaben(jetzt=JETZT - 100 + k, t=25.0), ergebnis(phase=STANDBY, klappe=0), anzeige=marke)
+    assert verlauf_lesen(tmp_path, 1, JETZT)["auflagen"] == [{"zeit": JETZT - 100, "art": "abbrand"}]

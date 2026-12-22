@@ -482,7 +482,16 @@ def _tag_lesen(dateien: list[tuple[str, Any]], puffer: list[str], von: float, bi
         i = bisect_left(neu, zeit - NACHBAU_ABSTAND_S)
         return i == len(neu) or neu[i] > zeit + NACHBAU_ABSTAND_S
 
-    return [gesehen[k] for k in sorted(gesehen) if k[1] != "paritaet" or eigenstaendig(k[0])]
+    wahl = {k: gesehen[k] for k in sorted(gesehen) if k[1] != "paritaet" or eigenstaendig(k[0])}
+    for k, zeile in gesehen.items():
+        anzeige = zeile.get("anzeige") or {}
+        if k in wahl or anzeige.get("auflage_um") is None:
+            continue
+        # Führt paritaet, steht die Marke dort: Sie zieht in die nächste Zeile um, die bleibt.
+        naechste = wahl[min(wahl, key=lambda n: abs(n[0] - k[0]))]
+        naechste["anzeige"] = {**(naechste.get("anzeige") or {}), "auflage_um": anzeige["auflage_um"],
+                               "auflage_art": anzeige.get("auflage_art")}
+    return list(wahl.values())
 
 
 def _zeilen(ordner: Path, von: float, bis: float) -> Iterator[dict]:
@@ -551,14 +560,31 @@ def _ausduennen(d: dict[str, list], max_punkte: int) -> list[int]:
         abschnitte = min(int(abschnitte * max_punkte / len(wahl)), abschnitte - 1)
 
 
+TUER_LUECKE_S = 120.0       # Bei offener Tür kommt jeder Lauf in den Verlauf, so lange Pausen sind Lücken
+
+
+def _tuer_merken(tueren: list[list[float]], offen: bool, jetzt: float, war_offen: Optional[float]) -> Optional[float]:
+    """Führt die Liste [von, bis] fort. Liefert die Zeit der letzten Zeile mit offener Tür, solange sie offen ist."""
+    weiter = war_offen is not None and jetzt - war_offen <= TUER_LUECKE_S
+    if weiter:
+        tueren[-1][1] = jetzt       # auch die erste Zeile mit geschlossener Tür: Bis dahin war sie offen.
+    elif offen:
+        tueren.append([jetzt, jetzt])
+    return jetzt if offen else None
+
+
 def verlauf_lesen(ordner: Path, stunden: float, jetzt: Optional[float] = None, max_punkte: int = 720,
                   mit_zug: bool = True) -> dict:
     """Spalten statt Objekte, die Grafik braucht nur Reihen. Die Abstände der Punkte sind ungleich.
 
-    Ohne zugewiesenen Kaminzug (`mit_zug`) fehlt die Spalte `zug` ganz."""
+    Ohne zugewiesenen Kaminzug (`mit_zug`) fehlt die Spalte `zug` ganz. `tueren` ([von, bis]) und `auflagen`
+    ({zeit, art}) sind Ereignisse aus allen Zeilen, das Ausdünnen der Spalten nimmt ihnen nichts."""
     jetzt = time.time() if jetzt is None else jetzt
     d: dict[str, list] = {"zeit": [], "t": [], "ziel": [], "twt": [], "klappe": [], "klappe_ist": [],
                           "zug": [], "leistung": [], "pumpe": [], "phase": []}
+    tueren: list[list[float]] = []
+    auflagen: list[dict] = []
+    offen_um: Optional[float] = None
     for zeile in _zeilen(ordner, jetzt - stunden * 3600.0, jetzt):
         live = zeile.get("live") or {}
         lauf = (zeile.get("ergebnis") or {}).get("zustand") or {}
@@ -573,8 +599,12 @@ def verlauf_lesen(ordner: Path, stunden: float, jetzt: Optional[float] = None, m
         d["leistung"].append(anzeige.get("leistung_kw"))
         d["pumpe"].append(anzeige.get("pumpe"))
         d["phase"].append(live.get("phase", lauf.get("phase")))
+        offen_um = _tuer_merken(tueren, bool(zeile["eingaben"].get("tuer_offen")), zeile["eingaben"]["jetzt"], offen_um)
+        if anzeige.get("auflage_um") is not None:
+            auflagen.append({"zeit": anzeige["auflage_um"], "art": anzeige.get("auflage_art")})
     wahl = _ausduennen(d, max_punkte)
-    return {name: [reihe[i] for i in wahl] for name, reihe in d.items() if mit_zug or name != "zug"}
+    spalten = {name: [reihe[i] for i in wahl] for name, reihe in d.items() if mit_zug or name != "zug"}
+    return {**spalten, "tueren": tueren, "auflagen": auflagen}
 
 
 REGLER_FELDER = ("regler_verstaerkung", "regler_nachstellzeit", "regler_vorhaltung")

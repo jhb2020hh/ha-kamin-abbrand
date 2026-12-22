@@ -142,3 +142,11 @@ def test_spaetes_oeffnen_ohne_buchung_teilt_den_abbrand_nicht():
     schritt(s, ANHEIZEN, 20, TEMPERATUR)
     folge(s, (TUER_OFFEN, 55), (ANHEIZEN, 56), (ABBRAND, 62), (GLUT, 100))
     assert s.anzahl_gesamt == 1 and s.letzte_min == 90.0
+
+
+def test_nachlegen_erst_im_ausbrand_gebucht_bleibt_ein_abbrand():
+    s = DauerStand()
+    folge(s, (STANDBY, 0), (TUER_OFFEN, 10), (ANHEIZEN, 11), (ABBRAND, 13), (TUER_OFFEN, 40), (ABBRAND, 41), (AUSBRAND, 45))
+    schritt(s, AUSBRAND, 48, NACHLEGEN)
+    folge(s, (ANHEIZEN, 50), (ABBRAND, 52), (GLUT, 90))
+    assert s.anzahl_gesamt == 1 and s.letzte_min == 80.0 and s.letzte_nachlegen == 1

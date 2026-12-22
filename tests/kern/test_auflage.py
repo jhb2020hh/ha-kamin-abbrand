@@ -1,4 +1,6 @@
 """Auflagen zählen (kern/auflage.py). Die Zeiten folgen dem 22.12.2026, Werte in °C."""
+import pytest
+
 from kern.auflage import BEI_ABBRAND, NACHLEGEN, TEMPERATUR, AuflageStand, schritt
 from kern.typen import ABBRAND, ANHEIZEN, AUSBRAND, GLUT, STANDBY, TUER_OFFEN, Parameter
 
@@ -10,10 +12,11 @@ class Ofen:
     def __init__(self, mit_kontakt=True):
         self.s, self.mit_kontakt, self.phase, self.gebucht = AuflageStand(), mit_kontakt, None, []
 
-    def __call__(self, sekunde, t, phase, tuer=False, nachgelegt=False):
+    def __call__(self, sekunde, t, phase, tuer=False, nachgelegt=False, brennstoff="Holz"):
         uebergang = (self.phase, phase) if self.phase and self.phase != phase else None
         self.phase = phase
-        beleg = schritt(self.s, Parameter(), T0 + sekunde, t, tuer, phase, uebergang, nachgelegt, self.mit_kontakt)
+        beleg = schritt(self.s, Parameter(), T0 + sekunde, t, tuer, phase, uebergang, nachgelegt, self.mit_kontakt,
+                        brennstoff)
         if beleg:
             self.gebucht.append((sekunde, beleg))
         return beleg
@@ -72,13 +75,13 @@ def test_zurechtlegen_im_anheizen_ist_dieselbe_auflage():
     assert len(o.gebucht) == 1
 
 
-def test_sperre_beginnt_beim_abbrand_neu():
+def test_schueren_kurz_nach_abbrandbeginn_ohne_anstieg():
     o = Ofen()
     o.nachlegen(0, 80, GLUT)
     o(60, 150, ANHEIZEN)
     o(900, 230, ABBRAND)                                    # bucht nichts, die Auflage zählt schon
     o.nachlegen(1200, 200, ABBRAND)                         # 5 min nach Abbrandbeginn: geschürt
-    o(1260, 250, ABBRAND, nachgelegt=True)
+    o(1260, 215, ABBRAND, nachgelegt=True)
     assert o.gebucht == [(60, TEMPERATUR)]
 
 
@@ -108,7 +111,8 @@ def test_nachlegen_im_abbrand_und_nur_einmal():
     o(0, 250, ABBRAND)
     o.s.erlaubt = False
     o(5, 250, TUER_OFFEN, True)
-    assert o(30, 240, ABBRAND, nachgelegt=True) == NACHLEGEN
+    assert o(30, 240, ABBRAND, nachgelegt=True) is None     # erst der Anstieg zählt
+    assert o(60, 270, ABBRAND) == NACHLEGEN
     o(120, 300, ABBRAND)
     assert len(o.gebucht) == 1
 
@@ -176,7 +180,7 @@ def test_spaet_geoeffnet_ohne_anstieg_bucht_der_abbrand_nicht():
     o(2200, 170, ANHEIZEN)
     o(2300, 175, ABBRAND)
     o.nachlegen(2500, 175, ABBRAND)                         # Sperre läuft ab Abbrandbeginn
-    o(2600, 250, ABBRAND, nachgelegt=True)
+    o(2600, 190, ABBRAND, nachgelegt=True)
     assert o.gebucht == [(100, TEMPERATUR)]
 
 
@@ -193,3 +197,120 @@ def test_spaet_geoeffnet_und_erst_nach_dem_abbrandbeginn_angestiegen():
     o(2200, 162, ABBRAND)                                   # erst 12 K über dem Wert vor dem Öffnen
     assert o(2300, 200, ABBRAND) == TEMPERATUR
     assert len(o.gebucht) == 2
+
+
+# ---------- Öffnungen aus dem Abbrand: es zählt der Anstieg ----------
+
+def _im_abbrand(t=250):
+    o = Ofen()
+    o.s.erlaubt = False
+    o(0, t, ABBRAND)
+    return o
+
+
+def _tuer(o, um, offen_s=15, phase=ABBRAND, t=250, brennstoff="Holz"):
+    """Tür aus dem laufenden Stand auf und wieder zu; der Kern meldet ab 10 s „nachgelegt“."""
+    o(um, t, TUER_OFFEN, True, brennstoff=brennstoff)
+    return o(um + offen_s, t - 30, phase, nachgelegt=phase == ABBRAND and offen_s >= 10, brennstoff=brennstoff)
+
+
+@pytest.mark.parametrize("offen_s", [6, 40])
+def test_anstieg_zaehlt_unabhaengig_von_der_dauer(offen_s):
+    o = _im_abbrand()
+    assert _tuer(o, 100, offen_s) is None
+    assert o(300, 269, ABBRAND) is None
+    assert o(330, 270, ABBRAND) == NACHLEGEN
+    o(400, 320, ABBRAND)
+    assert len(o.gebucht) == 1
+
+
+def test_ohne_anstieg_ausbrand_bis_glut_und_frist():
+    o = _im_abbrand()
+    _tuer(o, 100, 30)
+    o(300, 260, ABBRAND)
+    o(1400, 280, ABBRAND)                                   # Frist um
+    o = _im_abbrand()
+    _tuer(o, 100, 30)
+    o(300, 200, AUSBRAND)
+    o(600, 120, GLUT)
+    o(900, 280, GLUT)
+    o(901, 280, ABBRAND)
+    assert o.gebucht == []
+
+
+def test_anstieg_erst_im_ausbrand_ist_nachlegen():
+    o = _im_abbrand()
+    _tuer(o, 100)
+    o(300, 230, AUSBRAND)
+    assert o(400, 275, AUSBRAND) == NACHLEGEN
+    o(500, 270, ANHEIZEN)                                   # aufgeflackert
+    o(700, 280, ABBRAND)
+    assert len(o.gebucht) == 1
+
+
+@pytest.mark.parametrize("vorher, zaehlt", [(None, True), (245, True), (240, True), (239, False)])
+def test_stieg_schon_vor_dem_oeffnen(vorher, zaehlt):
+    o = Ofen()
+    o.s.erlaubt = False
+    if vorher is not None:
+        o(0, vorher, ABBRAND)                               # 5 min vor dem Öffnen
+    o(290, 250, ABBRAND)
+    _tuer(o, 300)
+    o(400, 290, ABBRAND)
+    assert bool(o.gebucht) is zaehlt
+
+
+def test_keine_sperre_aber_eine_auflage_je_gruppe():
+    o = _im_abbrand()
+    _tuer(o, 100)
+    assert o(200, 280, ABBRAND) == NACHLEGEN
+    _tuer(o, 115 + 300, t=280)                              # binnen 300 s nach dem Schließen: dieselbe Gruppe
+    o(600, 340, ABBRAND)
+    assert len(o.gebucht) == 1
+    o(890, 290, ABBRAND)
+    _tuer(o, 900, t=290)                                    # 6 min später: neu, die Sperre gilt nicht
+    o(1000, 320, ABBRAND)
+    assert [b for _, b in o.gebucht] == [NACHLEGEN, NACHLEGEN]
+
+
+def test_gruppe_behaelt_t_vor_und_frist_ab_dem_letzten_schliessen():
+    o = _im_abbrand()
+    _tuer(o, 100)                                           # T_vor 250
+    _tuer(o, 300, t=220)
+    assert o(400, 245, ABBRAND) is None                     # 25 K über dem zweiten Öffnen, unter dem ersten
+    assert o(315 + 1190, 270, ABBRAND) == NACHLEGEN
+
+
+def test_nach_der_tuer_ins_anheizen():
+    for t_vor_abbrand, beleg in ((200, BEI_ABBRAND), (280, TEMPERATUR)):
+        o = _im_abbrand()
+        _tuer(o, 100, phase=ANHEIZEN)
+        o(200, t_vor_abbrand, ANHEIZEN)
+        o(300, 280, ABBRAND)
+        assert [b for _, b in o.gebucht] == [beleg]
+
+
+def test_nach_der_tuer_ins_anheizen_ohne_anstieg_bucht_der_abbrand_nicht():
+    o = Ofen()
+    o(0, 250, ABBRAND)                                      # nach dem Start: erlaubt
+    _tuer(o, 100, phase=ANHEIZEN)
+    o(200, 200, ANHEIZEN)
+    o(300, 255, ABBRAND)
+    assert o.gebucht == []
+
+
+def test_briketts_zaehlen_sofort_mit_sperre():
+    o = Ofen()
+    o(0, 250, ABBRAND)
+    assert _tuer(o, 100, brennstoff="Briketts") == NACHLEGEN
+    _tuer(o, 300, brennstoff="Briketts")
+    assert len(o.gebucht) == 1
+
+
+def test_neustart_zwischen_tuer_und_anstieg_bucht_hoechstens_einmal():
+    o = _im_abbrand()
+    _tuer(o, 100)
+    o.s = AuflageStand()
+    o(200, 230, ABBRAND)
+    o(300, 300, ABBRAND)
+    assert o.gebucht == []

@@ -53,3 +53,24 @@ def test_reihe_ohne_schluessel_oder_nur_null_gilt_als_nicht_da():
 def test_zeitraum_bleibt_im_angebot_des_servers():
     from anbindung.web import MAX_STUNDEN
     assert js("VERLAUF_STUNDEN")[-1] <= MAX_STUNDEN and js("stunden") in js("VERLAUF_STUNDEN")
+
+
+def test_fahne_nennt_auch_eine_kurze_oeffnung_zwischen_zwei_punkten():
+    ergebnis = js("[0, 1, 2].map((i) => ereignisTexte([0, 60, 120], i, [[50, 62]], [{ zeit: 118, art: 'temperatur' }]))")
+    assert ergebnis == [[], ["Tür offen 12 s"], ["Auflage"]]
+
+
+def test_fahne_bei_langer_oeffnung_und_nachlegen():
+    ergebnis = js("ereignisTexte([0, 60, 120], 1, [[0, 600]], [{ zeit: 61, art: 'nachlegen' }])")
+    assert ergebnis == ["Tür offen 10 min", "Nachgelegt"]
+
+
+def test_fahne_trifft_die_marke_auch_neben_dem_punkt():
+    ausdruck = "[0, 1, 2].map((i) => ereignisTexte([0, 10, 100], i, [], [{ zeit: 11, art: 'abbrand' }], 15))"
+    assert js(ausdruck) == [["Auflage"], ["Auflage"], []]
+
+
+def test_ereignisschalter_nur_mit_ereignis_im_zeitraum():
+    d = "{ tueren: [[10, 20]], auflagen: [{ zeit: 500 }] }"
+    assert js(f"EREIGNISSE.map((e) => ereignisDa({d}, e, 100, 1000))") == [False, True]
+    assert js("EREIGNISSE.map((e) => ereignisDa({}, e, 0, 10))") == [False, False]
