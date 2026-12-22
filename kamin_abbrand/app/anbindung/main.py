@@ -48,7 +48,7 @@ from anbindung.verlauf import LIVE_FELDER
 from anbindung.web import Webserver
 from kern import wartung
 from kern import wasser as kern_wasser
-from kern import abbrand_dauer, lernen
+from kern import abbrand_dauer, auflage, lernen
 from kern.wirtschaft import energie_nach_kwh, leistung_nach_kw
 from kern.einmessen import FERTIG, FEUER, KALT, KEIN_FEUER, NACHLEGEN, Ereignis
 from kern.phasen import TITEL_ANHEIZFEHLER, TITEL_STOERUNG, ZURUECK_IN_ABBRAND, nachlegen_im_abbrand
@@ -64,8 +64,6 @@ BRIKETT_TEXT = ("Brennstoff Briketts: Automatikregler auf 2 Uhr, Sekundärluft 3
 HOLZ_TEXT = ("Brennstoff Holz: Automatikregler zurück auf 5 Uhr, Sekundärluft 45–50 %. "
              "Glühen noch Briketts, bleibt die Klappe bis zum Ende des Nachlaufs offen.")
 NACHLAUF_ENDE_TEXT = "Brikett-Nachlauf beendet, der Ofen ist kalt. Brennstoff steht wieder auf Holz."
-
-AUFLAGE_SPERRE_S = 600.0    # Tür öffnen so kurz nach einer Auflage ist Schüren, kein Nachlegen
 
 TAKT_PARITAET_S = 30.0
 TAKT_NEU_S = 5.0
@@ -98,6 +96,7 @@ AUFTRAG_TIMEOUT_S = 20.0
 ZUSTAND_SICHERN_S = 30.0
 _BETRIEB_PHASEN = (ANHEIZEN, ABBRAND, AUSBRAND)
 _BETRIEB_SPEICHERN_S = 300.0
+AUFLAGE_MERKEN_S = 7200.0       # So lange gilt nach einem Neustart eine beim Anheizen gebuchte Auflage als erledigt
 AUTOMATION_WARTEN_S = 10.0      # So lange wartet der Wechsel auf Betrieb, bis die Automation „off“ meldet
 FREMD_FENSTER_S = 600.0         # Fremdes Schreiben auf Klappe Soll: mehr als FREMD_VIELE in diesem Fenster
 FREMD_VIELE = 20
@@ -182,9 +181,8 @@ class App:
         self.uebertemperatur = UebertempWaechter()
         self.buchfuehrung: Optional[Buchfuehrung] = (
             Buchfuehrung(speicher.pfad.parent / "wirtschaft.json", uhr) if speicher is not None else None)
-        # Nach dem Start gilt die Tür als geöffnet: Ein Neustart mitten im Anheizen verliert keine Auflage.
-        self._tuer_seit_auflage = True
-        self._letzte_auflage: Optional[float] = None
+        self.auflage = self._auflage_laden(uhr())
+        self._auflage_beleg: Optional[str] = None
         self.steuerungen: dict[str, Any] = {}
         self._fehler: dict[str, str] = {}
         self._uebernommen = False
@@ -539,9 +537,12 @@ class App:
                 # Rechnet nur mit: Weder Ergebnis noch Zustand ändern sich.
                 await self._neben("Lernen", self._lernen, eingaben, ergebnis)
             live = self._wirklicher_zustand(jetzt)
+            nachgelegt = ergebnis.regel == ZURUECK_IN_ABBRAND and nachlegen_im_abbrand(ergebnis.zustand, jetzt)
             if regelstand == self.fuehrender_regelstand:
-                await self._neben("Abbranddauer", self._dauer_verfolgen, live or ergebnis.zustand, jetzt)
-                self._tuer_merken(eingaben.tuer_offen, jetzt)
+                self._auflage_beleg = None
+                await self._neben("Auflagenzählung", self._auflage_pruefen, eingaben, ergebnis, nachgelegt, jetzt)
+                await self._neben("Abbranddauer", self._dauer_verfolgen, live or ergebnis.zustand, jetzt,
+                                  self._auflage_beleg)
             await self._neben("Verlauf", self._verlauf_schreiben, regelstand, eingaben, t_roh, jetzt, ergebnis)
             self.letzte[regelstand] = (ergebnis, jetzt)
             self.letzte_eingaben = eingaben
@@ -574,20 +575,18 @@ class App:
                 log.info("[%s] %s → %s (%s)", regelstand, *ergebnis.uebergang, ergebnis.regel)
                 if regelstand == self.fuehrender_regelstand:
                     self.meldungen.appendleft({"zeit": jetzt, "text": "{} → {}".format(*ergebnis.uebergang)})
-                nachgelegt = ergebnis.regel == ZURUECK_IN_ABBRAND and nachlegen_im_abbrand(ergebnis.zustand, jetzt)
-                if regelstand == self.fuehrender_regelstand and nachgelegt:
-                    self.meldungen.appendleft({"zeit": jetzt, "text": "Nachgelegt im Abbrand ({}. Mal), ohne Anheizen"
-                                               .format(ergebnis.zustand.nachlegen_anzahl)})
-                if (regelstand == self.fuehrender_regelstand
-                        and (ergebnis.uebergang == (ANHEIZEN, ABBRAND) or nachgelegt)
-                        and self.buchfuehrung is not None and self._auflage_erlaubt()):
-                    self._auflage_buchen(jetzt)
                 if (regelstand == self.fuehrender_regelstand and ergebnis.uebergang[1] == GLUT
                         and self.speicher is not None and nachlegen_moeglich(self)):
                     self.benachrichtiger.melden(
                         "nachlegen", NACHLEGEN_TEXT_BRIKETTS if self.brennstoff == BRIKETTS else NACHLEGEN_TEXT)
                 if regelstand == NEU and ergebnis.uebergang[1] == ABKUEHLEN:
                     self._nachlauf_melden(ergebnis.zustand)
+            if regelstand == self.fuehrender_regelstand and self._auflage_beleg is not None:
+                if self._auflage_beleg == auflage.NACHLEGEN:
+                    mal = f" ({self.dauer.nachlegen}. Mal)" if self.dauer is not None and self.dauer.laeuft else ""
+                    self.meldungen.appendleft({"zeit": jetzt, "text": f"Nachgelegt im Abbrand{mal}, ohne Anheizen"})
+                if self.buchfuehrung is not None:
+                    self._auflage_buchen(jetzt)
             await self._neben("Schattensensoren", self.schatten.ergebnis, regelstand, ergebnis, jetzt)
             if regelstand == NEU and self._betrieb:
                 if ergebnis.zustand.phase == STOERUNG and jetzt >= self._schonfrist_bis:
@@ -1052,8 +1051,9 @@ class App:
     def _auflage_umbuchen(self, jetzt: float, neu: str) -> None:
         """Umgestellt, während die gebuchte Auflage noch im Abbrand ist: Sie zählt für den neuen Brennstoff."""
         stand = self.letzte.get(self.fuehrender_regelstand)
-        if (self.buchfuehrung is None or self._letzte_auflage is None or stand is None
-                or stand[0].zustand.phase != ABBRAND):
+        if (self.buchfuehrung is None or self.auflage.letzte is None or stand is None
+                # Über die Temperatur gebucht: Die Auflage heizt noch an.
+                or (stand[0].zustand.phase != ABBRAND and self.auflage.anheiz_um is None)):
             return
         try:
             self.buchfuehrung.umbuchen(jetzt, neu, self.speicher.anlagenprofil)
@@ -1558,22 +1558,35 @@ class App:
 
     # ---- Kosten -------------------------------------------------------
 
-    def _tuer_merken(self, tuer_offen: bool, jetzt: float) -> None:
-        """Holz kommt nur durch die Tür. Kurz nach einer Auflage zählt das Öffnen nicht neu: Da wird geschürt."""
-        if tuer_offen and (self._letzte_auflage is None or jetzt - self._letzte_auflage >= AUFLAGE_SPERRE_S):
-            self._tuer_seit_auflage = True
+    def _auflage_laden(self, jetzt: float) -> auflage.AuflageStand:
+        """Über die Temperatur gebucht wird schon beim Anheizen. Nach einem Neustart darf der folgende
+        Übergang zum Abbrand diese Auflage nicht noch einmal buchen."""
+        stand = auflage.AuflageStand()
+        roh = self.speicher.daten.get("auflage_anheiz_um") if self.speicher else None
+        # [gebucht um, Tür zu um]; eine einzelne Zahl ist nur die Buchungszeit.
+        werte = roh if isinstance(roh, list) else [roh, roh]
+        if len(werte) == 2 and all(isinstance(x, (int, float)) for x in werte) and 0 <= jetzt - werte[0] < AUFLAGE_MERKEN_S:
+            stand.erlaubt, stand.letzte, stand.anheiz_um, stand.anheiz_zu = False, werte[0], werte[0], werte[1]
+        return stand
 
-    def _auflage_erlaubt(self) -> bool:
-        """Mit Türkontakt nur, wenn die Tür seit der letzten Auflage offen war. Flammt die Glut von selbst
-        wieder auf (Ausbrand → Anheizen → Abbrand), ist kein Holz dazugekommen."""
-        mit_kontakt = self.tuerkontakt_vorhanden() and bool(self.speicher.rollen.get("tuer"))
-        return self._tuer_seit_auflage or not mit_kontakt
+    def _auflage_pruefen(self, eingaben: Any, ergebnis: Any, nachgelegt: bool, jetzt: float) -> None:
+        """Setzt _auflage_beleg, wenn in diesem Lauf des führenden Regelstands eine Auflage zählt."""
+        mit_kontakt = bool(self.tuerkontakt_vorhanden() and self.speicher and self.speicher.rollen.get("tuer"))
+        parameter = self.parameter_neu if self.fuehrender_regelstand == NEU else self.eingaenge.parameter
+        vorher = self.auflage.anheiz_um
+        self._auflage_beleg = auflage.schritt(
+            self.auflage, parameter, jetzt, eingaben.t, eingaben.tuer_offen, ergebnis.zustand.phase,
+            ergebnis.uebergang, nachgelegt, mit_kontakt)
+        if self.speicher is not None and self.auflage.anheiz_um != vorher:
+            um = self.auflage.anheiz_um
+            self.speicher.daten["auflage_anheiz_um"] = None if um is None else [um, self.auflage.anheiz_zu]
+            self.speicher.speichern()
+
+    def _tuer_merken(self, tuer_offen: Optional[bool], jetzt: float) -> None:
+        auflage.tuer_merken(self.auflage, jetzt, tuer_offen)
 
     def _auflage_buchen(self, jetzt: float) -> None:
-        """Eine Auflage ist der Übergang Anheizen → Abbrand des führenden Regelstands nach offener Tür,
-        oder das Nachlegen im Abbrand (Tür offen → Abbrand ohne Anheizen, Issue #4)."""
-        self._tuer_seit_auflage = False
-        self._letzte_auflage = jetzt
+        """Wann eine Auflage zählt, entscheidet kern/auflage.py am führenden Regelstand."""
         try:
             self.buchfuehrung.auflage(jetzt, 1, self.speicher.anlagenprofil, self.brennstoff)
         except Exception:
@@ -1675,7 +1688,7 @@ class App:
         s.laeuft = ein.wert(f"input_boolean.{p}_dauer_lauft") == "on"
         log.info("Laufzeiten übernommen: %d Abbrände, %.1f min", s.anzahl_gesamt, s.summe_gesamt_min)
 
-    def _dauer_verfolgen(self, zustand: Any, jetzt: float) -> None:
+    def _dauer_verfolgen(self, zustand: Any, jetzt: float, beleg: Optional[str] = None) -> None:
         """Eine reine Anzeige: Ein Fehler hier darf die Regelung nie stören."""
         if self.speicher is None:
             return
@@ -1685,8 +1698,7 @@ class App:
             s, tag = self.dauer, datetime.fromtimestamp(jetzt).date().isoformat()
             vorher = s.vorbelegt
             self._dauer_vorbelegen(s, tag)
-            if (abbrand_dauer.fortschreiben(s, zustand.phase, zustand.phase_seit, jetzt, tag,
-                                            nachlegen=zustand.nachlegen_anzahl)
+            if (abbrand_dauer.fortschreiben(s, zustand.phase, zustand.phase_seit, jetzt, tag, beleg=beleg)
                     or s.vorbelegt != vorher):
                 self.speicher.daten["abbrand_dauer"] = s.als_dict()
                 self.speicher.speichern()

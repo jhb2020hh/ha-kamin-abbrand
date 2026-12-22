@@ -297,7 +297,7 @@ function startZeichnen(s) {
       ad.nachlegen_aktuell !== null && ad.nachlegen_aktuell !== undefined
         ? kennzahl("Nachgelegt (laufend)", zahl(ad.nachlegen_aktuell))
         : kennzahl("Nachgelegt (letzter)", ad.nachlegen_letzte === null || ad.nachlegen_letzte === undefined ? "–" : zahl(ad.nachlegen_letzte))),
-    h("p", { klasse: "leise" }, `Ein Abbrand endet unter ${zahl(ad.t_glut)} °C oder beim nächsten Nachlegen mit Anheizen. Nachlegen im heißen Abbrand setzt ihn fort. Fehlstarts zählen nicht.`));
+    h("p", { klasse: "leise" }, `Ein Abbrand endet unter ${zahl(ad.t_glut)} °C oder beim nächsten Nachlegen mit Anheizen. Nachlegen im heißen Abbrand setzt ihn fort. Fehlstarts zählen nicht; mit Türkontakt zählt ein Feuer auch dann, wenn das Abgas nach dem Nachlegen deutlich steigt, ohne den Abbrand zu erreichen.`));
   const fehlerKarte = s.modus === "betrieb" && (s.stoerung || s.klappe_folgt_nicht || s.betrieb.stoerung) && h("div", { klasse: "karte", stil: "--farbe:var(--fehler)" },
     h("h2", {}, "Fehler quittieren"),
     h("p", {}, "Ursache beheben, dann quittieren. Ist der Ofen kalt, geht die Steuerung zurück in Standby, sonst in die passende Phase. Besteht der Fehler weiter, meldet er sich wieder."),

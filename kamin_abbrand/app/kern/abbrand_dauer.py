@@ -1,19 +1,21 @@
 """Dauer und Anzahl der Abbrände, nach den Regeln der Automation „Dauer erfassen“.
 
 Ein Abbrand beginnt beim Öffnen der Tür oder beim Anheizen, zählt aber erst, wenn die Phase
-Abbrand erreicht ist. Fehlstarts zählen also nicht. Er endet mit Glut, Abkühlen, Standby oder
+Abbrand erreicht ist oder die Auflage über den Temperaturanstieg gebucht wurde (kern/auflage.py).
+Fehlstarts zählen also nicht. Er endet mit Glut, Abkühlen, Standby oder
 Anheizfehler oder beim nächsten bestätigten Nachlegen, dann mit dem Öffnen der Tür. Ein Abbrand
 über Mitternacht zählt zum Tag seines Endes.
 
 Nachlegen im Abbrand (Issue #4): Geht die Tür im Abbrand auf und kehrt die Steuerung danach
-ohne Anheizen in den Abbrand zurück, läuft derselbe Abbrand weiter. Gezählt werden dann nur
-die Nachlegevorgänge, die der Kern meldet.
+ohne Anheizen in den Abbrand zurück, läuft derselbe Abbrand weiter. Als nachgelegt zählt nur,
+was dabei auch als Auflage gebucht wurde.
 """
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields
 from typing import Any, Mapping, Optional
 
+from kern import auflage
 from kern.typen import ABBRAND, ABKUEHLEN, ANHEIZEN, ANHEIZFEHLER, GLUT, STANDBY, TUER_OFFEN
 
 _START = (TUER_OFFEN, ANHEIZEN)
@@ -38,6 +40,8 @@ class DauerStand:
     aus_abbrand: bool = False           # Tür wurde im laufenden Abbrand geöffnet
     nachlegen: int = 0                  # Nachlegevorgänge im laufenden Abbrand
     letzte_nachlegen: Optional[int] = None
+    per_temperatur: bool = False        # über den Temperaturanstieg bestätigt, Abbrand noch nicht erreicht
+    oeffnung: float = 0.0               # Tür im Anheizen zuletzt geöffnet
 
     def als_dict(self) -> dict:
         return asdict(self)
@@ -73,13 +77,20 @@ def _bestaetigen(s: DauerStand, wann: float) -> None:
     s.start = neu_start
     s.laeuft = True
     s.nachlegen = 0
+    s.per_temperatur = False
+
+
+def _zweite_auflage(s: DauerStand) -> None:
+    """Im selben Anheizen noch einmal gebucht: Der neue Abbrand beginnt mit dem späteren Öffnen der Tür."""
+    if s.laeuft and s.kandidat <= s.start < s.oeffnung:
+        s.kandidat = s.oeffnung
 
 
 def fortschreiben(s: DauerStand, phase: str, phase_seit: float, jetzt: float, tag: str,
-                  nachlegen: int = 0) -> bool:
+                  beleg: Optional[str] = None) -> bool:
     """Übernimmt die aktuelle Phase. True, wenn sich etwas Speicherwürdiges geändert hat.
 
-    nachlegen ist der Nachlegezähler des Kerns für den laufenden Abbrand.
+    beleg: In diesem Lauf wurde eine Auflage gebucht, und woran sie erkannt wurde (kern/auflage.py).
     """
     geaendert = False
     if s.tag != tag:
@@ -88,29 +99,39 @@ def fortschreiben(s: DauerStand, phase: str, phase_seit: float, jetzt: float, ta
         s.tag = tag
         geaendert = True
     alt, s.phase = s.phase, phase
-    if phase == ABBRAND and s.laeuft and nachlegen != s.nachlegen:
-        s.nachlegen = nachlegen
-        geaendert = True
-    if phase == alt:
-        return geaendert
-    if alt is None:
-        return True
     wann = min(phase_seit, jetzt)
+    if phase != alt and alt is not None:
+        _phase_wechseln(s, alt, phase, wann, beleg)
+    if beleg == auflage.NACHLEGEN and s.laeuft:
+        s.nachlegen += 1
+    elif beleg == auflage.TEMPERATUR and phase != ABBRAND:
+        _zweite_auflage(s)
+        _bestaetigen(s, jetzt)
+        s.per_temperatur, s.aus_abbrand = True, False
+    else:
+        return geaendert or phase != alt
+    return True
+
+
+def _phase_wechseln(s: DauerStand, alt: str, phase: str, wann: float, beleg: Optional[str]) -> None:
     if phase in _START:
         if alt not in _START:
             s.kandidat = wann
+        elif phase == TUER_OFFEN:
+            s.oeffnung = wann
         s.aus_abbrand = phase == TUER_OFFEN and alt == ABBRAND and s.laeuft
     elif phase == ABBRAND:
-        if alt == TUER_OFFEN and s.aus_abbrand:
-            s.nachlegen = nachlegen       # derselbe Abbrand läuft weiter
-        elif alt in _START:
+        # Über die Temperatur schon bestätigt: Nur eine neue Auflage beginnt jetzt noch einen Abbrand.
+        schon = s.per_temperatur and s.laeuft and beleg != auflage.BEI_ABBRAND
+        if alt in _START and not schon and not (alt == TUER_OFFEN and s.aus_abbrand):
+            if beleg == auflage.BEI_ABBRAND:
+                _zweite_auflage(s)
             _bestaetigen(s, wann)
-        s.aus_abbrand = False
+        s.aus_abbrand = s.per_temperatur = False
     elif phase in _ENDE and s.laeuft:
         s.laeuft = False
-        s.aus_abbrand = False
+        s.aus_abbrand = s.per_temperatur = False
         _buchen(s, (wann - s.start) / 60.0)
-    return True
 
 
 def anzeige(s: DauerStand, jetzt: float) -> dict:

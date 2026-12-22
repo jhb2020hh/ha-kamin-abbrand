@@ -1,5 +1,6 @@
 """Nachlegen im Abbrand (Issue #4): Tür auf/zu im heißen Abbrand führt ohne Anheizen zurück."""
 from kern.abbrand_dauer import DauerStand, anzeige, fortschreiben
+from kern.auflage import NACHLEGEN
 from kern.steuerung import Steuerung
 from kern.typen import (ABBRAND, ANHEIZEN, ANHEIZFEHLER, AUSBRAND, GLUT, NEU, PARITAET, STANDBY, TUER_OFFEN,
                         Eingaben, Parameter, Zustand)
@@ -154,14 +155,14 @@ TAG = "2026-11-26"
 
 
 def folge(s, *schritte):
-    for phase, minute, *n in schritte:
-        fortschreiben(s, phase, minute * 60.0, minute * 60.0, TAG, nachlegen=n[0] if n else 0)
+    for phase, minute, *beleg in schritte:
+        fortschreiben(s, phase, minute * 60.0, minute * 60.0, TAG, beleg=beleg[0] if beleg else None)
 
 
 def test_dauer_ein_abbrand_ueber_das_nachlegen():
     s = DauerStand()
     folge(s, (STANDBY, 0), (TUER_OFFEN, 10), (ANHEIZEN, 11), (ABBRAND, 13),
-          (TUER_OFFEN, 50), (ABBRAND, 51, 1), (TUER_OFFEN, 90), (ABBRAND, 91, 2), (GLUT, 130))
+          (TUER_OFFEN, 50), (ABBRAND, 51, NACHLEGEN), (TUER_OFFEN, 90), (ABBRAND, 91, NACHLEGEN), (GLUT, 130))
     assert s.anzahl_gesamt == 1 and s.letzte_min == 120.0
     assert s.letzte_nachlegen == 2
     assert anzeige(s, 130 * 60.0)["nachlegen_letzte"] == 2
@@ -169,7 +170,7 @@ def test_dauer_ein_abbrand_ueber_das_nachlegen():
 
 def test_dauer_nachlegezahl_waehrend_des_abbrands():
     s = DauerStand()
-    folge(s, (STANDBY, 0), (TUER_OFFEN, 10), (ANHEIZEN, 11), (ABBRAND, 13), (TUER_OFFEN, 50), (ABBRAND, 51, 1))
+    folge(s, (STANDBY, 0), (TUER_OFFEN, 10), (ANHEIZEN, 11), (ABBRAND, 13), (TUER_OFFEN, 50), (ABBRAND, 51, NACHLEGEN))
     assert s.laeuft and anzeige(s, 60 * 60.0)["nachlegen_aktuell"] == 1
 
 

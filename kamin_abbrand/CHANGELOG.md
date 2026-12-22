@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1
+
+- Korrigiert: Eine Auflage fehlte, wenn das Feuer nach dem Nachlegen den Abbrand nicht erreichte. Mit Türkontakt zählt sie jetzt auch, wenn das Abgas nach dem Schließen der Tür deutlich steigt. Auflagen, Holzkosten und Abbrand-Dauer können dadurch höher ausfallen als bisher, frühere Tage bleiben unverändert.
+- Korrigiert: „Nachgelegt“ zählte auch kurzes Schüren. Jetzt zählt nur, was auch als Auflage gebucht wird.
+
 ## 0.7.0
 
 - Neu: Die App lernt aus der höchsten Abgastemperatur jeder Auflage, zunächst nur zur Probe. Blieb die Spitze unter dem Ziel, berechnet sie ein erreichbares Ziel für diese Auflage. Fällt die Temperatur, obwohl die Klappe öffnet, merkt sie sich, dass das Holz ausgeht. An der Klappe ändert das nichts. Beides steht im Verlauf und in der Ansicht „Experte“ auf der Startseite.

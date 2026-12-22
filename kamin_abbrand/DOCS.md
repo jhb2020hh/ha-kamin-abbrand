@@ -251,7 +251,7 @@ Die Seite **Kosten** vergleicht Holz mit deinen Wärmeerzeugern je kWh Nutzwärm
 
 - Preise sind nicht vorbelegt. Was keinen Preis hat, erscheint nicht im Vergleich, und die Seite nennt, was fehlt.
 - Mit Wärmemengenzähler und Zähler der bisherigen Heizung ist die Einsparung **gemessen**, sonst eine gekennzeichnete **Schätzung** aus dem Holz. Eine gemessene Einsparung entsteht erst am abgeschlossenen Tag.
-- Eine Auflage zählt die App beim Übergang von Anheizen zu Abbrand und beim Nachlegen im laufenden Abbrand. Öffnest du die Tür innerhalb von 10 min nach einer Auflage, gilt das als Schüren. Ohne „kg je Auflage“ zählt sie nur und bucht kein Holz. Korrigieren kannst du von Hand.
+- Mit Türkontakt zählt die App je Türöffnung höchstens eine Auflage: wenn das Abgas innerhalb von 20 min nach dem Schließen mindestens 20 K über den Wert vor dem Öffnen steigt (und mindestens 10 °C über „Glut“), beim Beginn des Abbrands oder beim Nachlegen im laufenden Abbrand. Öffnest du die Tür innerhalb von 10 min nach einer Auflage, gilt das als Schüren. Legst du im noch laufenden Anheizen bis 30 min nach dem Schließen der Tür Holz zurecht, ist das dieselbe Auflage. Ohne Türkontakt zählt jeder Beginn eines Abbrands. Ohne „kg je Auflage“ zählt sie nur und bucht kein Holz. Korrigieren kannst du von Hand.
 - Die Referenz (Verbrauch über Außentemperatur) kannst du eintragen oder nach mindestens 14 Tagen ohne Feuer vorschlagen lassen.
 - Ein Urteil zur Amortisation gibt es erst ab 50 kWh Kaminwärme. Der Tagespreis wird fest gebucht, spätere Preisänderungen ändern die Vergangenheit nicht.
 
