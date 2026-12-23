@@ -1,4 +1,8 @@
-"""Lernen aus dem Maximum der Auflage. Rechnet nur mit: Kein Wert von hier erreicht Regler, Phasen oder Klappe.
+"""Lernen aus dem Maximum der Auflage.
+
+Ab 0.8.0 führt `ziel` den Regler im Abbrand (kern.signale.ziel_wirksam, Parameter `ziel_je_auflage`),
+und `spitze_vorbei` begrenzt dort die Klappe (kern.signale.klappe_hoechstens, Parameter `klappe_nach_spitze`).
+`holz_ende` und `klappe_ende` sind reine Aufzeichnung: Sie erreichen weder Regler noch Phasen noch Klappe.
 
 Je Auflage (Tür zu bis zur nächsten Türöffnung) entstehen zwei Aussagen:
 1. `ziel`: Blieb die Spitze unter dem eingestellten Ziel, ist das Ziel unerreichbar, und der Regler öffnet die Klappe
@@ -16,7 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from kern.signale import t_gueltig
+from kern.signale import klappe_hoechstens, t_gueltig
 from kern.typen import ABBRAND, ANHEIZEN, AUSBRAND, BRIKETTS, STANDBY, Eingaben, Parameter
 
 T_RAUM = 20.0
@@ -135,7 +139,7 @@ def beobachten(l: Lernstand, e: Eingaben, p: Parameter, phase: str, klappe: floa
         return
     trend = _trend(l._fenster)
     faellt = (trend is not None and jetzt - l.seit >= FRUEHESTENS_S and trend[0] <= -FALLEN_K_MIN
-              and (trend[1] >= OEFFNEN_PROZENT or (klappe >= p.klappe_max_abbrand - 1 and trend[1] >= 0))
+              and (trend[1] >= OEFFNEN_PROZENT or (klappe >= klappe_hoechstens(p, l.spitze_vorbei, e.restholz) - 1 and trend[1] >= 0))
               and t <= min(l.spitze, p.t_ziel) - UNTER_BEZUG_K)
     if not faellt:
         l._ende_seit = None

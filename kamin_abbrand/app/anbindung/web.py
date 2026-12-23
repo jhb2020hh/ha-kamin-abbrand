@@ -25,7 +25,7 @@ from anbindung.bereitstellung import eigener_host
 from anbindung import ansicht
 from anbindung import einmessen as einmess
 from anbindung.ansicht import (AUTOTUNE_GESPERRT, BEOBACHTUNG_TEXT, BETRIEB_NUR_HA_TEXT, HAND_AUS_TEXT,
-                               QUITTIEREN_AUS_TEXT)
+                               QUITTIEREN_AUS_TEXT, RESTHOLZ_AUS_TEXT)
 from anbindung.eingaenge import als_zahl
 from anbindung.einstellungen import (BETRIEB, EIGENE_FELDER, FELDER, LAUSCHEN, LEISTUNG_VORGABE, PARAMETER_THEMEN,
                                      REGLER2_FELDER, REGLER_FELDER, ROLLEN, STRATEGIE_FELD, EinstellungsFehler, RueckfrageNoetig,
@@ -45,7 +45,7 @@ STATIK = Path(__file__).parent.parent / "web"
 KATALOG_GUELTIG_S = 10.0
 MAX_STUNDEN = 12.0
 MAX_KWH = 1_000_000.0
-VERSION = "0.7.2"     # Wie version in config.yaml, ein Test prüft das.
+VERSION = "0.8.0"     # Wie version in config.yaml, ein Test prüft das.
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -86,6 +86,7 @@ class Webserver:
         r.add_post("/api/leistung", self._leistung)
         r.add_post("/api/brennstoff", self._brennstoff)
         r.add_post("/api/hand", self._hand)
+        r.add_post("/api/restholz", self._restholz)
         r.add_post("/api/quittieren", self._quittieren)
         r.add_post("/api/autotune/verlauf", self._autotune_verlauf)
         r.add_post("/api/autotune/uebernehmen", self._autotune_uebernehmen)
@@ -430,6 +431,16 @@ class Webserver:
         dauer = inhalt.get("dauer_min")
         bis = self.app.hand_setzen(an, None if dauer is None else float(dauer))
         return web.json_response({"ok": True, "bis": bis})
+
+    async def _restholz(self, anfrage: web.Request) -> web.Response:
+        """Knopf „Holz liegt noch drin“: {an}. Einschalten nur im Betrieb, Ausschalten geht immer."""
+        inhalt = await anfrage.json()
+        if not isinstance(inhalt, dict) or not isinstance(inhalt.get("an"), bool):
+            raise ValueError
+        if inhalt["an"] and not self.app.im_betrieb:
+            return web.json_response({"fehler": RESTHOLZ_AUS_TEXT}, status=409)
+        self.app.restholz_setzen(inhalt["an"])
+        return web.json_response({"ok": True, "restholz": self.app.restholz})
 
     async def _quittieren(self, _: web.Request) -> web.Response:
         if not self.app.im_betrieb:

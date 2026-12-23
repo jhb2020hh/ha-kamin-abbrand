@@ -79,7 +79,7 @@ def test_abbrand_mindestens_50_prozent_mit_briketts(brennstoff, erwartet):
 
 @pytest.mark.parametrize("brennstoff, erwartet", [(HOLZ, 10), (BRIKETTS, 25)])
 def test_glut_klappe(brennstoff, erwartet):
-    assert steuerung(GLUT, 600).schritt(eingabe(110.0, brennstoff)).klappe == erwartet
+    assert steuerung(GLUT, 600).schritt(eingabe(95.0, brennstoff)).klappe == erwartet
 
 
 @pytest.mark.parametrize("brennstoff, phase", [(HOLZ, ABKUEHLEN), (BRIKETTS, GLUT)])
@@ -134,7 +134,7 @@ def test_holzabbrand_nach_briketts_regelt_mit_holzwerten():
 def test_tagesablauf_holz_briketts_holz():
     """Holz am Tag, Briketts am Abend, morgens Holz: Untergrenze 10 h nach dem Brikett-Feuer."""
     st = steuerung(GLUT, 600, brennstoff=HOLZ)
-    assert st.schritt(eingabe(110.0, HOLZ, jetzt=T0)).klappe == 10
+    assert st.schritt(eingabe(95.0, HOLZ, jetzt=T0)).klappe == 10
     # 22 Uhr: Briketts, Abbrand bis 23 Uhr
     st.zustand.phase, st.zustand.phase_seit = ABBRAND, T0
     st.schritt(eingabe(220.0, BRIKETTS, jetzt=T0 + STUNDE))

@@ -23,7 +23,8 @@ from typing import Any, Iterable, Iterator, Optional
 # Fest, nicht aus den Datentypen gelesen: Ändert sich dort eine Vorgabe, bleiben alte Zeilen richtig.
 VORGABEN: dict[str, dict[str, Any]] = {
     "e": {"tuer_offen": False, "wartung": False, "handbetrieb": False, "ausloeser": "tick",
-          "tuerkontakt_vorhanden": True, "brennstoff": "Holz", "fuehler_defekt": False},
+          "tuerkontakt_vorhanden": True, "brennstoff": "Holz", "fuehler_defekt": False, "restholz": False,
+          "spitze_vorbei": False},
     "s": {"daempfung": 1, "sw_richtung": 0, "sw_wellen": [], "tuer_aus_abbrand": False, "nachlegen_anzahl": 0},
     "a": {"meldungen": [], "aktionen": [], "signal": "frisch"},
 }
@@ -159,7 +160,8 @@ class Ruhefilter:
         ergebnis, live = zeile.get("ergebnis") or {}, zeile.get("live") or {}
         zustand = ergebnis.get("zustand") or {}
         return {"t": ein.get("t"), "twt": ein.get("twt_roh"),
-                **{n: ein.get(n) for n in ("tuer_offen", "wartung", "handbetrieb", "brennstoff", "fuehler_defekt")},
+                **{n: ein.get(n) for n in ("tuer_offen", "wartung", "handbetrieb", "brennstoff", "fuehler_defekt",
+                                          "restholz")},
                 "lief": bool(ergebnis), "signal": ergebnis.get("signal"), "klappe": ergebnis.get("klappe"),
                 "seit": zustand.get("phase_seit"), "live_klappe": live.get("klappe_soll"), "live_seit": live.get("phase_seit"),
                 **{n: anzeige.get(n) for n in ("t_roh", "ziel", "klappe_ist", "druck", "leistung_kw", "pumpe", "betrieb")}}

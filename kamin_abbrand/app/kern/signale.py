@@ -181,6 +181,12 @@ class Werte:
     nachlauf: bool = False              # Kohle glüht womöglich noch: Klappe nicht unter kglut_brikett
     kglut_brikett: float = 25
     g_kurz: Optional[float] = None      # Steigung über 60 s für den Vorhalt der Regelstrategie 2.0
+    # Ausbrand, Glut, Restholz (nur Regelstand neu, siehe kern.typen.Parameter)
+    kausbrand: float = 50
+    ausbrand_rate: float = 3            # %/min
+    glut_dauer: float = 1800            # s
+    t_glut_zu: float = 100
+    krestholz: float = 60
 
 
 def nachlauf_aktiv(e: Eingaben, z: Zustand, p: Parameter, brikett: bool) -> bool:
@@ -196,8 +202,26 @@ def nachlauf_aktiv(e: Eingaben, z: Zustand, p: Parameter, brikett: bool) -> bool
     return not t_gueltig(e.t) or e.t >= p.t_kalt
 
 
+def ziel_wirksam(e: Eingaben, p: Parameter, phase: str, brikett: bool) -> float:
+    """Im Abbrand führt das gelernte Ziel der Auflage, nie über dem eingestellten und nie so tief, dass es
+    innerhalb des Ausbrand-Abfalls an die Glutschwelle heranreicht. Sonst gilt das eingestellte Ziel."""
+    if phase != ABBRAND or brikett or e.ziel_auflage is None or round(p.ziel_je_auflage) != 1:
+        return p.t_ziel
+    return min(p.t_ziel, max(e.ziel_auflage, p.t_glut + p.ausbrand_abfall))
+
+
+def klappe_hoechstens(p: Parameter, spitze_vorbei: bool, restholz: bool = False) -> float:
+    """Obergrenze im Abbrand. Nach der Temperaturspitze der Auflage bringt mehr Luft keine höhere Temperatur mehr,
+    der Regler würde sonst bis 100 % öffnen. Mindeststellungen und „Holz liegt noch drin“ gehen dem Deckel vor."""
+    if not spitze_vorbei:
+        return p.klappe_max_abbrand
+    deckel = max(p.klappe_nach_spitze, p.klappe_min_abbrand, p.klappe_min_entgasung,
+                 p.klappe_restholz if restholz else 0)
+    return min(p.klappe_max_abbrand, deckel)
+
+
 def werte_ermitteln(e: Eingaben, p: Parameter, z: Zustand, brikett: bool = False,
-                    nachlauf: bool = False) -> Werte:
+                    nachlauf: bool = False, neu: bool = False) -> Werte:
     t = t_oder_null(e.t)
     tref = z.t_phasenstart
     return Werte(
@@ -211,7 +235,7 @@ def werte_ermitteln(e: Eingaben, p: Parameter, z: Zustand, brikett: bool = False
         s_frist=s_phase(e.jetzt, frist_seit(z)),
         kalt=p.t_kalt,
         tstart=p.t_abbrandstart,
-        ziel=p.t_ziel,
+        ziel=ziel_wirksam(e, p, z.phase, brikett) if neu else p.t_ziel,
         glut=p.t_glut,
         abk=p.t_abkuehlen,
         uebert=p.t_uebertemperatur,
@@ -223,7 +247,7 @@ def werte_ermitteln(e: Eingaben, p: Parameter, z: Zustand, brikett: bool = False
         glut_max=p.glut_max_dauer * 60,
         wart_to=p.wartung_timeout * 60,
         kmin=p.klappe_min_abbrand,
-        kmax=p.klappe_max_abbrand,
+        kmax=klappe_hoechstens(p, neu and z.phase == ABBRAND and not brikett and e.spitze_vorbei, e.restholz),
         kglut=p.klappe_glut,
         kwart=p.klappe_wartung,
         kman=p.klappe_manuell,
@@ -255,4 +279,9 @@ def werte_ermitteln(e: Eingaben, p: Parameter, z: Zustand, brikett: bool = False
         nachlauf=nachlauf,
         kglut_brikett=p.klappe_glut_brikett,
         g_kurz=e.g_kurz,
+        kausbrand=p.klappe_ausbrand,
+        ausbrand_rate=max(p.ausbrand_rate, 0),
+        glut_dauer=p.glut_schliessdauer * 60,
+        t_glut_zu=p.t_glut_schliessen,
+        krestholz=p.klappe_restholz,
     )

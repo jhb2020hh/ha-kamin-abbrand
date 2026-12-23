@@ -75,7 +75,20 @@ def phase_setzen(lauf: Lauf, phase: str) -> None:
         z.nachgelegt_seit, z.nachlegen_anzahl = None, 0
     if phase != TUER_OFFEN:
         z.tuer_aus_abbrand, z.abbrand_seit = False, None
+    if lauf.neu:
+        _glut_rampe_merken(lauf, alt, phase)
     lauf.uebergang = (alt, phase)
+
+
+def _glut_rampe_merken(lauf: Lauf, alt: str, phase: str) -> None:
+    """Jeder Eintritt in Glut startet die Rampe neu. Beim Abkühlen danach läuft sie weiter, sonst endet sie."""
+    z = lauf.z
+    if phase == GLUT:
+        stellung = z.klappe_soll if z.klappe_genau is None else z.klappe_genau
+        z.glut_start = min(stellung, lauf.p.klappe_ausbrand)
+        z.glut_seit, z.glut_warm = float(int(lauf.e.jetzt)), None
+    elif (alt, phase) != (GLUT, ABKUEHLEN):
+        z.glut_start = z.glut_seit = z.glut_warm = None
 
 
 def regeln_anwenden(regeln: tuple[Regel, ...], lauf: Lauf) -> None:

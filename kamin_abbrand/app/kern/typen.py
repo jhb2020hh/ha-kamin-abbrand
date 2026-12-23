@@ -121,6 +121,15 @@ class Parameter:
     tuer_nachlegen_min_s: float = 10            # s
     # Feste Stellung nach einer Störung, bis die Regelung von Hand wieder eingeschaltet wird (nur App).
     klappe_stoerung: float = 30                 # %
+    # Ausbrand, Glut und Restholz (ab 0.8.0, nur Regelstand neu, nur in der App). Die Vorgaben sind Startwerte
+    # aus eigener Erfahrung, keine Literaturwerte.
+    klappe_ausbrand: float = 50                 # %, dorthin schließt der Ausbrand und dort bleibt er
+    ausbrand_rate: float = 3                    # %/min
+    glut_schliessdauer: float = 30              # min, Rampe auf die Glut-Stellung
+    t_glut_schliessen: float = 100              # °C, darüber in der Glut nie unter KLAPPE_GLUT_WARM
+    klappe_restholz: float = 60                 # %, Untergrenze bei „Holz liegt noch drin“
+    klappe_nach_spitze: float = 60              # %, im Abbrand nach der Temperaturspitze nie weiter offen, 100 = aus
+    ziel_je_auflage: float = 1                  # 1 = das gelernte Ziel der Auflage führt im Abbrand, 0 = aus
 
     @classmethod
     def feldnamen(cls) -> tuple[str, ...]:
@@ -154,6 +163,9 @@ class Eingaben:
     tuerkontakt_vorhanden: bool = True
     brennstoff: str = HOLZ
     fuehler_defekt: bool = False        # Fehlermeldung des Abgasfühlers (Rolle abgas_fehler) ist an
+    restholz: bool = False              # Knopf „Holz liegt noch drin“
+    ziel_auflage: Optional[float] = None    # gelerntes Ziel der laufenden Auflage (kern/lernen.py)
+    spitze_vorbei: bool = False         # Temperaturspitze der laufenden Auflage ist vorbei (kern/lernen.py)
 
 
 @dataclass
@@ -188,6 +200,10 @@ class Zustand:
     abbrand_seit: Optional[float] = None    # Phasenbeginn des Abbrands vor dem Öffnen
     nachgelegt_seit: Optional[float] = None  # ab hier zählen Entgasung, Ausbrand- und Zusammenbruch-Frist
     nachlegen_anzahl: int = 0               # Nachlegevorgänge im laufenden Abbrand
+    # Glut-Rampe (ab 0.8.0): Stellung und Zeit beim Eintritt in Glut, gelten auch noch beim Abkühlen danach.
+    glut_start: Optional[float] = None
+    glut_seit: Optional[float] = None
+    glut_warm: Optional[bool] = None    # False: unter t_glut_schliessen gefallen, die 20 % gelten nicht mehr
 
 
 NUR_APP_FELDER = frozenset({
@@ -197,6 +213,8 @@ NUR_APP_FELDER = frozenset({
     "regler2_vorhaltung_fallend", "regler2_vorhaltung_steigend",
     "fuehler_art", "fuehler_timeout_feuer", "fuehler_ausfall",
     "tuer_nachlegen_min_s", "klappe_stoerung",
+    "klappe_ausbrand", "ausbrand_rate", "glut_schliessdauer", "t_glut_schliessen", "klappe_restholz",
+    "ziel_je_auflage", "klappe_nach_spitze",
 })
 
 
@@ -215,3 +233,4 @@ class Ergebnis:
     meldungen: list[Meldung] = field(default_factory=list)
     aktionen: list[str] = field(default_factory=list)
     signal: str = SIGNAL_FRISCH
+    ziel: Optional[float] = None        # wirksames Ziel des Laufs (nur Regelstand neu)

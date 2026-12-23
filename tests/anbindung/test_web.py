@@ -1065,3 +1065,22 @@ def test_abgas_fehler_rolle_im_betrieb_kein_frischer_abgaswert():
         await warte_auf(lambda: app.eingaenge.wert("binary_sensor.abgas_fehler") == "on")
         assert not abgas_frisch(app, "sensor.a", time.time())
     mit_web(p)
+
+
+def test_api_restholz_wie_handbetrieb():
+    async def p(ober, integ, app, ha, tmp):
+        await bereit_machen(ober, app, ha)
+        r = await ober.post("/api/restholz", json={"an": True})
+        assert r.status == 409 and "Regelung der App eingeschaltet" in (await r.json())["fehler"]
+        assert (await ober.post("/api/restholz", json={"an": False})).status == 200
+        status = await (await ober.get("/api/status")).json()
+        assert status["restholz"] is False and status["restholz_moeglich"] is False
+        await einschalten(ober)
+        assert (await ober.post("/api/restholz", json={"an": True})).status == 200
+        status = await (await ober.get("/api/status")).json()
+        assert status["restholz"] is True and status["restholz_moeglich"] is True
+        assert (await ober.post("/api/restholz", json={"an": "ja"})).status == 400
+        assert (await ober.post("/api/restholz", json=[1])).status == 400
+        assert (await ober.post("/api/restholz", json={"an": False})).status == 200
+        assert not app.restholz
+    mit_web(p)

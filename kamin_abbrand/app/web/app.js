@@ -207,6 +207,21 @@ function handKarte(s) {
       d.aktiv && h("button", { type: "button", klasse: "neben", onclick: () => handSenden({ an: true }, `Handbetrieb läuft wieder ${d.dauer_min} min`) }, "Verlängern")));
 }
 
+// ---- Holz liegt noch drin ------------------------------------------------
+async function restholzSenden(an) {
+  try { await api("api/restholz", { an }); toast(an ? "Die Klappe bleibt offen." : "Gelöst, die Automatik übernimmt."); } catch (f) { melden(f); }
+  aktualisieren();
+}
+function restholzKarte(s) {
+  if (!s.hand || !s.hand.motorisiert) return null;
+  if (!s.restholz && !["Abbrand", "Ausbrand", "Glut", "Abkühlen"].includes(s.phase)) return null;
+  return h("div", { klasse: "karte", stil: s.restholz ? "--farbe:var(--warn)" : null },
+    h("button", { type: "button", klasse: s.restholz ? "haupt" : "neben", "aria-pressed": String(s.restholz), disabled: !s.restholz && !s.restholz_moeglich,
+      onclick: () => restholzSenden(!s.restholz) }, s.restholz ? "Holz liegt noch drin: an – lösen" : "Holz liegt noch drin"),
+    h("p", { klasse: "leise", stil: "margin-top:8px" }, s.restholz || s.restholz_moeglich ? "Klappe bleibt offen, bis du nachlegst oder den Knopf löst."
+      : "Geht nur, wenn die Regelung der App eingeschaltet ist."));
+}
+
 // ---- Start -------------------------------------------------------------
 let infoOffen = false;
 function wertKarte(titel, gross, einheit, zusatz, balken) {
@@ -269,7 +284,7 @@ function startZeichnen(s) {
     s.fortschritt !== null && [h("div", { klasse: "fortschritt" }, h("i", { stil: `width:${s.fortschritt}%` })), h("div", { klasse: "leise" }, `Anheizen: ${s.fortschritt} % bis zum Abbrand`)]);
 
   const werte = h("div", { klasse: "raster" },
-    wertKarte("Abgastemperatur", zahl(s.abgas), "°C", `Ziel ${zahl(s.ziel)} °C`, s.abgas !== null ? s.abgas / Math.max(s.ziel * 1.4, 1) * 100 : 0),
+    wertKarte("Abgastemperatur", zahl(s.abgas), "°C", s.ziel_wirksam < s.ziel ? `Ziel ${zahl(s.ziel_wirksam)} °C (diese Auflage)` : `Ziel ${zahl(s.ziel)} °C`, s.abgas !== null ? s.abgas / Math.max(s.ziel * 1.4, 1) * 100 : 0),
     klappeKarte(s) || wertKarte("Klappe", zahl(s.klappe_soll), "%", (s.hand && s.hand.aktiv ? "Handbetrieb · " : "") + (s.klappe_ist !== null ? `Iststellung ${zahl(s.klappe_ist)} %` : "Sollstellung"), s.klappe_soll),
     s.zug !== null && wertKarte("Kaminzug", zahl(s.zug, 1), "Pa"),
     s.twt !== null && wertKarte("Wärmetauscher", zahl(s.twt, 1), "°C"),
@@ -280,7 +295,7 @@ function startZeichnen(s) {
     experte && s.gradient !== null && s.gradient !== undefined && wertKarte("Gradient", zahl(s.gradient, 1), "K/min"),
     experte && s.i_anteil !== null && wertKarte("I-Anteil", zahl(s.i_anteil, 1), "%", "Integralanteil des Reglers"),
     experte && s.feuer && s.lernen && s.lernen.lern_ziel !== undefined && wertKarte("Gelerntes Ziel", zahl(s.lernen.lern_ziel), "°C",
-      `rechnet nur mit · Spitze ${zahl(s.lernen.lern_spitze)} °C` + (s.lernen.lern_holz_ende !== undefined ? ` · Holz geht aus seit ${new Date(s.lernen.lern_holz_ende * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr` : "")),
+      `aus der Spitze ${zahl(s.lernen.lern_spitze)} °C · führt den Regler im Abbrand, wenn „Ziel je Auflage“ an ist`),
     experte && s.feuer && s.t_maximum !== null && wertKarte("T-Maximum Phase", zahl(s.t_maximum), "°C", s.phase_seit !== null ? `Phase seit ${new Date(s.phase_seit * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr` : null));
 
   const ad = s.abbrand_dauer;
@@ -357,7 +372,7 @@ function startZeichnen(s) {
   const einrichtung = s.einrichtung.length > 0 && h("div", { klasse: "karte" }, h("h2", {}, "Einrichtung noch nicht fertig"),
     h("p", { klasse: "leise" }, `${s.einrichtung.length === 1 ? "Eine Angabe fehlt" : `${s.einrichtung.length} Angaben fehlen`} noch. Ofenart, Puffer und Wärmeerzeuger stehen unter Anlage, die Sensoren unter Ein-/Ausgänge.`),
     h("p", { stil: "margin-top:10px" }, h("button", { klasse: "textknopf", onclick: () => gehe("anlage") }, "Zur Anlage"), " ", h("button", { klasse: "textknopf", onclick: () => gehe("eingaenge") }, "Zu den Ein-/Ausgängen")));
-  zeige(...[ansichtUmschalter(), einmessenStartKarte(s), stoerungKarte(s), fehlt, einrichtung, fehlerKarte, klappeWarnung, wasser, fuehlerKarte, reinigung, leistungKarte, karte, werte, dauerKarte, band, handKarte(s)].filter(Boolean));
+  zeige(...[ansichtUmschalter(), einmessenStartKarte(s), stoerungKarte(s), fehlt, einrichtung, fehlerKarte, klappeWarnung, wasser, fuehlerKarte, reinigung, leistungKarte, karte, restholzKarte(s), werte, dauerKarte, band, handKarte(s)].filter(Boolean));
 }
 
 // ---- Kosten ------------------------------------------------------------

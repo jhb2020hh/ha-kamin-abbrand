@@ -144,6 +144,7 @@ def _f(name: str, titel: str, hilfe: str, minimum: float, maximum: float, schrit
 
 FUEHLER_AUSWAHL = ((1.0, "LEDA LUC"), (2.0, "Eigener Fühler"))
 STRATEGIE_AUSWAHL = ((1.0, "Klassisch (PI mit Vorhalt)"), (2.0, "Regelstrategie 2.0"))
+AN_AUS_AUSWAHL = ((1.0, "An"), (0.0, "Aus"))
 
 
 # Mindestklappe im Abbrand: 0 % ist erlaubt, unter 5 % aber nur nach Rückfrage.
@@ -186,12 +187,21 @@ PARAMETER_THEMEN: tuple[tuple[str, tuple[Feld, ...]], ...] = (
     )),
     ("Abbrand", (
         _f("t_ziel", "Zieltemperatur", "Auf diesen Wert regelt die App die Abgastemperatur. Die Leistungsknöpfe auf der Startseite setzen ihn neu.", 120, 500, 5, "°C"),
+        _f("ziel_je_auflage", "Ziel je Auflage",
+           "Erreicht eine Auflage die Zieltemperatur nicht, regelt die App im Abbrand auf ein niedrigeres, aus der "
+           "höchsten Temperatur dieser Auflage berechnetes Ziel. Es liegt nie über der Zieltemperatur, mindestens um "
+           "den Ausbrand-Abfall über der Glutschwelle und gilt nicht für Briketts.",
+           0, 1, 1, "", auswahl=AN_AUS_AUSWAHL),
         _f("t_ziel_eco", "Ziel bei Eco", "Zieltemperatur für die Leistung Eco.", 120, 500, 5, "°C"),
         _f("t_ziel_normal", "Ziel bei Normal", "Zieltemperatur für die Leistung Normal.", 120, 500, 5, "°C"),
         _f("t_ziel_power", "Ziel bei Power", "Zieltemperatur für die Leistung Power.", 120, 500, 5, "°C"),
         _f("klappe_min_abbrand", "Klappe mindestens", "Weiter schließt die Klappe im Abbrand nicht. Unter 5 % nur nach Rückfrage.",
            0, 100, 5, "%", KLAPPE_RUECKFRAGE_UNTER),
         _f("klappe_max_abbrand", "Klappe höchstens", "Weiter öffnet die Klappe im Abbrand nicht.", 20, 100, 5, "%"),
+        _f("klappe_nach_spitze", "Klappe höchstens nach der Temperaturspitze",
+           "Fällt die Temperatur nach der Spitze einer Auflage, öffnet die Klappe im Abbrand nicht weiter als hier. Eine "
+           "neue Auflage hebt das auf. Gilt nicht für Briketts, 100 % heißt aus. Startwert aus Erfahrung.",
+           30, 100, 5, "%"),
         _f("klappe_min_entgasung", "Klappe mindestens beim Entgasen", "In den ersten Minuten braucht das Holz mehr Luft. Unter 5 % nur nach Rückfrage.",
            0, 100, 5, "%", KLAPPE_RUECKFRAGE_UNTER),
         _f("entgasung_dauer", "Dauer der Entgasung", "So lange gilt die höhere Mindeststellung. Nach dem Nachlegen im Abbrand beginnt sie neu.", 0, 40, 1, "min"),
@@ -205,6 +215,20 @@ PARAMETER_THEMEN: tuple[tuple[str, tuple[Feld, ...]], ...] = (
     ("Glut", (
         _f("ausbrand_abfall", "Abfall für Ausbrand", "So weit muss die Temperatur vom Höchstwert fallen.", 5, 150, 5, "K"),
         _f("t_glut", "Glut beginnt unter", "Unter dieser Temperatur ist nur noch Glut da.", 60, 300, 5, "°C"),
+        _f("klappe_ausbrand", "Klappe im Ausbrand",
+           "Im Ausbrand schließt die Klappe langsam bis auf diese Stellung und bleibt dort. Die Glut beginnt höchstens "
+           "hier. Startwert aus Erfahrung.", 10, 100, 5, "%"),
+        _f("ausbrand_rate", "Schließen im Ausbrand", "So schnell schließt die Klappe im Ausbrand. Startwert aus Erfahrung.",
+           0.5, 30, 0.5, "%/min"),
+        _f("glut_schliessdauer", "Schließen in der Glut",
+           "In dieser Zeit schließt die Klappe schrittweise auf die Glut-Stellung. 0 heißt sofort. Startwert aus Erfahrung.",
+           0, 240, 5, "min"),
+        _f("t_glut_schliessen", "Glut ganz schließen erst unter",
+           "Ab dieser Abgastemperatur bleibt die Klappe in der Glut mindestens auf 20 %, nach dem Schließen erst 5 K darüber wieder. Startwert aus Erfahrung.",
+           50, 250, 5, "°C"),
+        _f("klappe_restholz", "Klappe bei „Holz liegt noch drin“",
+           "Mindeststellung, solange der Knopf an ist, damit das Holz nicht schwelt. Startwert aus Erfahrung.",
+           20, 100, 5, "%"),
         _f("t_abkuehlen", "Abkühlen beginnt unter", "Unter dieser Temperatur ist die Glut aus.", 40, 200, 5, "°C"),
         _f("klappe_glut", "Klappe in der Glut", "Wenig Luft hält die Glut lange.", 0, 100, 1, "%"),
         _f("glut_max_dauer", "Höchstdauer Glut", "Danach geht der Ofen in Abkühlen über.", 10, 480, 10, "min"),
@@ -342,6 +366,7 @@ class Speicher:
         daten.setdefault("tuerkontakt_vorhanden", True)
         daten.setdefault("parameter_neu", {})
         daten.setdefault("betrieb_s", 0.0)
+        daten["restholz"] = daten.get("restholz") is True
         daten.setdefault("abbrand_dauer", {})
         daten.setdefault("benachrichtigungen", {})
         if not isinstance(daten.get("wasser_grenzen"), dict):
@@ -682,6 +707,16 @@ class Speicher:
         if self.daten["hand"]["bis"] is None:
             return
         self.daten["hand"]["bis"] = None
+        self.speichern()
+
+    # ---- Holz liegt noch drin -----------------------------------------
+
+    @property
+    def restholz(self) -> bool:
+        return self.daten["restholz"]
+
+    def restholz_setzen(self, an: bool) -> None:
+        self.daten["restholz"] = bool(an)
         self.speichern()
 
     # ---- Einmessen ------------------------------------------------------

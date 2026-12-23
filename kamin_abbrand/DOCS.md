@@ -71,6 +71,14 @@ Zum Testen der Klappe und für die Wartung gibt es auf der Startseite die Karte 
 
 Der Handbetrieb wirkt nur bei eingeschalteter Regelung. Beim Ausschalten und bei einer Störung endet er. Die Begrenzung bei Übertemperatur bleibt auch im Handbetrieb aktiv. Der Schalter „Handbetrieb“ der Integration schaltet denselben Handbetrieb.
 
+### Holz liegt noch drin
+
+Liegt nach dem Ausbrand noch ein dunkles Scheit ohne Flamme im Ofen, erkennt die App das an den Messwerten nicht. Drücke dann auf der Startseite **Holz liegt noch drin** (sichtbar im Abbrand, Ausbrand, in der Glut und beim Abkühlen). Die Klappe bleibt mindestens auf der eingestellten Stellung (Vorgabe 60 %), im Abbrand nur, solange die Abgastemperatur unter dem Ziel liegt. Übertemperatur, heißes Wasser, Handbetrieb, Wartung und Störung gehen vor.
+
+Der Knopf bleibt auch über einen Neustart an. Er endet, wenn du ihn löst, mit der nächsten gezählten Auflage, wenn das Feuer vom Anheizen in den Abbrand kommt oder wenn der Ofen im Standby kalt ist. Die Tür allein zu öffnen, etwa um das Scheit umzulegen, beendet ihn nicht. Einschalten lässt er sich nur bei eingeschalteter Regelung.
+
+Löst du ihn in der Glut, fährt die Klappe zurück auf die Stellung, die dort gerade gilt. Er ersetzt nicht den Blick in den Ofen und keinen CO-Melder.
+
 ### Fehler quittieren
 
 Es gibt zwei Arten von Fehlern, die du quittierst. Eine **Störung** quittierst du nicht, dort schaltest du die Regelung wieder ein (siehe oben).
@@ -147,7 +155,7 @@ Dieser Abschnitt erklärt die Begriffe und was jede Einstellung bewirkt. Die Zah
 | Ziel | Die gewünschte Abgastemperatur im Abbrand (`t_ziel`, über die Leistungsknöpfe Eco/Normal/Power gesetzt). Höher heißt mehr Leistung und schnelleres Abbrennen, niedriger heißt sparsamer und länger, aber zu niedrig verrußt die Scheibe. |
 | Regelabweichung | Ziel minus Abgastemperatur. Positiv: zu kalt, die Klappe geht auf. Negativ: zu heiß, die Klappe geht zu. |
 | Klappe (Stellgröße) | Öffnung der Zuluftklappe in %. 0 % zu, 100 % ganz offen. Mehr Luft heißt im Abbrand mehr Flamme und mehr Abgastemperatur. |
-| Phase | Abschnitt des Feuers: Standby, Tür offen, Anheizen, Abbrand, Ausbrand, Glut, Abkühlen, dazu Anheizfehler, Störung, Wartung. Geregelt wird nur im Abbrand. In den anderen Phasen gilt eine feste Stellung. |
+| Phase | Abschnitt des Feuers: Standby, Tür offen, Anheizen, Abbrand, Ausbrand, Glut, Abkühlen, dazu Anheizfehler, Störung, Wartung. Geregelt wird nur im Abbrand. In den anderen Phasen gilt eine feste Stellung oder, im Ausbrand und in der Glut, ein langsames Schließen. |
 | Totzeit | Wie lange es dauert, bis eine Klappenbewegung am Abgasfühler ankommt. An deinem Ofen gemessen: 35–80 s. Je länger, desto vorsichtiger muss ein Regler sein. |
 | Streckenverstärkung | Wie viele Kelvin die Abgastemperatur je % Klappe ändert. Gemessen: 0,7 bis 2,7 K/%, je nach Holz und Abbrandstand. Bei hoher Verstärkung schwingt ein scharfer Regler leicht. |
 | Schwingung | Die Temperatur pendelt regelmäßig um das Ziel, weil der Regler zu spät und zu stark nachsteuert. Typisch hier: 3 min Periode, ±10 K, die Klappe pendelt mit. |
@@ -201,8 +209,10 @@ Was du bei 2.0 beobachten kannst: Sinkt die Dämpfung bei jedem Abbrand auf 30 %
 | Einstellung | Wirkung |
 |---|---|
 | Zieltemperatur, Ziel bei Eco/Normal/Power | Siehe Begriff „Ziel“. Die Leistungsknöpfe wählen einen dieser Werte. |
+| Ziel je Auflage (An) | Bleibt die höchste Temperatur einer Auflage unter der Zieltemperatur, ist das Ziel mit diesem Holz nicht erreichbar, und der Regler würde die Klappe immer weiter öffnen. Sobald die Temperatur 60 s lang 8 K unter der Spitze liegt, regelt die App im Abbrand auf 90 % der Spitze (gerechnet über 20 °C Raumtemperatur). Das Ziel liegt nie über der Zieltemperatur und mindestens „Abfall für Ausbrand“ über „Glut beginnt unter“. Jede Auflage beginnt wieder mit der Zieltemperatur, ebenso ein Neustart der App. Gilt nicht für Briketts. |
 | Klappe mindestens | Untergrenze der Regelung. Höher hält die Flamme sicher, auch wenn es zu heiß wird. Niedriger drosselt stärker, das Feuer kann aber ersticken und CO bilden (unter 5 % nur nach Rückfrage). Liegt die Klappe oft an dieser Grenze und die Temperatur trotzdem über dem Ziel, ist das Ziel für dieses Holz zu niedrig. |
 | Klappe höchstens | Obergrenze der Regelung. |
+| Klappe höchstens nach der Temperaturspitze (60 %) | Lag die Temperatur 60 s lang 8 K unter der Spitze der Auflage, gilt im Abbrand diese Obergrenze. Die Klappe schließt mit der Schließgeschwindigkeit dorthin, darunter regelt die App weiter. Eine neue Auflage hebt die Grenze auf, eine Türöffnung kürzer als „Tür offen ab (Nachlegen)“ nicht. „Klappe mindestens“, „Klappe mindestens beim Entgasen“ und „Holz liegt noch drin“ gehen vor. Nach einem Neustart mitten in einer Auflage gilt sie erst ab der nächsten. Nicht bei Briketts, 100 % heißt aus. Startwert aus Erfahrung. |
 | Klappe mindestens beim Entgasen / Dauer der Entgasung | In den ersten Minuten nach dem Auflegen gast das Holz stark aus und braucht mehr Luft. So lange gilt die höhere Untergrenze. Nach dem Nachlegen im Abbrand beginnt sie neu. |
 | Tür offen ab (Nachlegen) | Legst du im laufenden Abbrand nach und ist das Abgas beim Schließen der Tür noch mindestens „Abbrand beginnt bei“, regelt die App ohne Anheizen weiter. Der Abbrand läuft weiter, der Regler behält seinen Stand. Entgasung, frühester Ausbrand (15 min) und die Prüfung auf ein zusammengefallenes Feuer zählen ab dem Nachlegen neu. Erst eine Türöffnung ab dieser Dauer (Vorgabe 10 s) gilt der Regelung als Nachlegen, kürzer als „nur geschaut“. Ob eine Auflage zählt, hängt bei Holz nicht davon ab, sondern vom Temperaturanstieg (siehe „Kosten“). Ist es beim Schließen kälter oder fehlt der Messwert, heizt die App wie bisher an. Gilt nur im Regelstand „neu“. |
 | Schließgeschwindigkeit | So viel % darf die Klappe je 30 s höchstens zugehen. Langsamer verhindert, dass ein heißer Moment das Feuer abwürgt. Öffnen ist nicht begrenzt. |
@@ -212,11 +222,17 @@ Was du bei 2.0 beobachten kannst: Sinkt die Dämpfung bei jedem Abbrand auf 30 %
 
 | Einstellung | Wirkung |
 |---|---|
-| Abfall für Ausbrand | So weit muss die Temperatur vom Höchstwert fallen, bis der Abbrand als Ausbrand gilt. Dann hält die App die Klappe konstant offen, statt nachzuregeln. |
+| Abfall für Ausbrand | So weit muss die Temperatur vom Höchstwert fallen, bis der Abbrand als Ausbrand gilt. Dann schließt die App langsam, statt nachzuregeln. |
+| Klappe im Ausbrand (50 %) / Schließen im Ausbrand (3 %/min) | Von der Stellung beim Eintritt schließt die Klappe mit dieser Geschwindigkeit auf diesen Wert und bleibt dort. Steht sie darunter, geht sie sofort dorthin. Bei Briketts gilt zusätzlich deren „Klappe mindestens im Abbrand“, für beide „Klappe höchstens“. |
+| Schließen in der Glut (30 min) | Beim Eintritt in die Glut beginnt die Klappe bei ihrer Stellung, höchstens bei „Klappe im Ausbrand“, und schließt in dieser Zeit in 5-%-Stufen auf „Klappe in der Glut“. Beginnt vorher das Abkühlen, läuft das Schließen weiter. Jede neue Glut beginnt von vorn. |
+| Glut ganz schließen erst unter (100 °C) | Ab dieser Abgastemperatur bleibt die Klappe in der Glut und im Abkühlen danach mindestens auf 20 %. War sie einmal darunter, gilt das erst 5 K darüber wieder. |
+| Klappe bei „Holz liegt noch drin“ (60 %) | Mindeststellung, solange der Knopf an ist. |
 | Glut beginnt unter / Abkühlen beginnt unter | Temperaturgrenzen für die Phasen Glut und Abkühlen. |
-| Klappe in der Glut | Wenig Luft hält die Glut lange, mehr Luft brennt sie schneller ab. |
+| Klappe in der Glut | Ziel des Schließens. Wenig Luft hält die Glut lange, mehr Luft brennt sie schneller ab. |
 | Höchstdauer Glut / Abkühlen | Danach wechselt die Phase von selbst. |
 | Puffer gilt als voll ab | Ab dieser Puffertemperatur rät die App vom Nachlegen ab. |
+
+Die Vorgaben zu Ausbrand, Glut und „Holz liegt noch drin“ sind Startwerte aus Erfahrung, keine Literaturwerte.
 
 **Briketts:** wie Holz, mit eigenen Werten für Braunkohlebriketts (siehe „Brennstoff Briketts“).
 

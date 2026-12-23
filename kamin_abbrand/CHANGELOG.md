@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0
+
+Gilt alles nur bei eingeschalteter Regelung. Die neuen Vorgaben sind Startwerte aus Erfahrung, keine Literaturwerte; alle stehen unter Einstellungen → Parameter.
+
+- Geändert: Im Ausbrand bleibt die Klappe nicht mehr auf mindestens 60 %, sondern schließt von der Stellung beim Eintritt mit 3 % je Minute auf 50 % und bleibt dort.
+- Geändert: In der Glut springt die Klappe nicht mehr auf 10 %. Sie beginnt bei höchstens 50 % und schließt in 30 Minuten in 5-%-Stufen auf die Glut-Stellung. Ab 100 °C Abgas bleibt sie mindestens auf 20 %.
+- Neu: Knopf „Holz liegt noch drin“ auf der Startseite. Solange er an ist, bleibt die Klappe mindestens auf 60 %, damit ein liegen gebliebenes Scheit nicht schwelt. Er endet mit der nächsten Auflage, wenn das Feuer wieder brennt, bei kaltem Ofen oder von Hand. Übertemperatur, heißes Wasser und Handbetrieb gehen vor.
+- Geändert: Das gelernte Ziel je Auflage führt jetzt den Regler im Abbrand („Ziel je Auflage“, abschaltbar). Es liegt nie über deiner Zieltemperatur. Anzeige und Verlauf zeigen das wirksame Ziel.
+- Neu: Ist die Temperaturspitze einer Auflage vorbei, öffnet die Klappe im Abbrand höchstens noch auf 60 % („Klappe höchstens nach der Temperaturspitze“, 100 % schaltet es aus). Bisher ging sie bis 100 %, um eine Temperatur zu halten, die das Holz nicht mehr hergab. Anheizen und Nachlegen bleiben unverändert, Briketts auch.
+- Entfernt: Die Angabe „Holz geht aus“ in der Ansicht „Experte“. Sie war nicht verlässlich und steht nur noch im Verlauf.
+
 ## 0.7.2
 
 - Geändert: Legst du Holz im laufenden Abbrand nach, erkennt die App das mit Türkontakt am Anstieg der Abgastemperatur, nicht mehr daran, wie lange die Tür offen war. Kurzes Nachlegen fehlt nicht mehr, langes Schauen zählt nicht. „Nachgelegt im Abbrand“ erscheint deshalb erst, wenn die Temperatur gestiegen ist. Bei Briketts bleibt alles wie bisher, an der Regelung ändert sich nichts.

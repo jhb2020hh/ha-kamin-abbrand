@@ -21,6 +21,7 @@ HAND_AUS_TEXT = "Der Handbetrieb geht nur, wenn die Regelung der App eingeschalt
 BETRIEB_NUR_HA_TEXT = ("Das liest die App nur. Bitte die zugewiesene Entität "
                        "in Home Assistant schalten.")
 AUTOTUNE_GESPERRT = "In dieser Version gesperrt: Der Testlauf darf die Klappe nicht bewegen."
+RESTHOLZ_AUS_TEXT = "„Holz liegt noch drin“ geht nur, wenn die Regelung der App eingeschaltet ist."
 QUITTIEREN_AUS_TEXT = "Die Regelung ist aus, es gibt nichts zu quittieren."
 QUITTIEREN_STOERUNG_TEXT = "Die Regelung ist nach einer Störung aus. Ursache klären, dann die Regelung wieder einschalten."
 
@@ -35,7 +36,7 @@ ZUSTAENDE: dict[str, tuple[str, bool, str, str]] = {
     ABBRAND: ("abbrand", False, "Das Feuer brennt gut. Die Klappe regelt von selbst.",
               "Die Steuerung hält die Abgastemperatur am Ziel und gibt dem Holz so viel Luft wie nötig."),
     AUSBRAND: ("ausbrand", False, "Das Holz brennt aus. Gleich entsteht die Glut.",
-               "Die Temperatur fällt. Die Klappe bleibt offen, damit alles sauber verbrennt."),
+               "Die Temperatur fällt. Die Klappe bleibt teilweise offen, damit alles sauber verbrennt."),
     GLUT: ("glut", False, "Nur noch Glut. Der Puffer ist fast voll, Nachlegen lohnt nicht.",
            "Mit wenig Luft hält die Glut lange."),
     ABKUEHLEN: ("abkuehlen", False, "Der Ofen kühlt ab.",
@@ -294,7 +295,10 @@ def status(app: Any, jetzt: Optional[float] = None) -> dict:
         "fortschritt": fortschritt,
         "seit_s": max(0, jetzt - z.phase_seit) if z else None,
         "abgas": t,
-        "ziel": app.speicher.parameter_neu.get("t_ziel", p.t_ziel),
+        "ziel": app.speicher.parameter_neu.get("t_ziel", p.t_ziel),     # eingestellt, stellt auch die Integration
+        "ziel_wirksam": _ziel_wirksam(app, neu, p.t_ziel),
+        "restholz": app.speicher.restholz,
+        "restholz_moeglich": app.im_betrieb,
         "klappe_soll": gesendet if gesendet is not None else (z.klappe_soll if z else None),
         "klappe_ist": app.klappe_ist_prozent(_rolle(app, "klappe_ist")),
         "zug": ein.zahl(_rolle(app, "druck")),
@@ -343,6 +347,13 @@ def status(app: Any, jetzt: Optional[float] = None) -> dict:
         "fehler": dict(app._fehler),
         "einmessen": einmessen,
     }
+
+
+def _ziel_wirksam(app: Any, neu: Any, t_ziel: float) -> float:
+    """Das eingestellte Ziel, im geregelten Abbrand das wirksame Ziel der Auflage."""
+    if app.im_betrieb and neu and neu[0].zustand.phase == ABBRAND and neu[0].ziel is not None:
+        return neu[0].ziel
+    return app.speicher.parameter_neu.get("t_ziel", t_ziel)
 
 
 def _dauer_zeigen(app: Any, jetzt: float, t_glut: float) -> Optional[dict]:

@@ -110,7 +110,7 @@ class Steuerung:
         brikett = profil.neu and e.brennstoff == BRIKETTS
         p = brikett_parameter(self.parameter) if brikett else self.parameter
         nachlauf = profil.neu and nachlauf_aktiv(e, z, self.parameter, brikett)
-        w = werte_ermitteln(e, p, z, brikett=brikett, nachlauf=nachlauf)
+        w = werte_ermitteln(e, p, z, brikett=brikett, nachlauf=nachlauf, neu=profil.neu)
         lauf = Lauf(e=e, p=p, z=z, w=w, neu=profil.neu, signal=signal)
 
         phasen.regeln_anwenden(profil.regeln, lauf)
@@ -132,4 +132,4 @@ class Steuerung:
 
         return Ergebnis(zustand=replace(z), klappe=int(z.klappe_soll), regel=lauf.regel,
                         uebergang=lauf.uebergang, meldungen=lauf.meldungen,
-                        aktionen=lauf.aktionen, signal=signal)
+                        aktionen=lauf.aktionen, signal=signal, ziel=w.ziel if profil.neu else None)

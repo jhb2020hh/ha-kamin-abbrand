@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from anbindung.anlagenprofil import PUMPE_ROLLEN, pumpe_laeuft, rolle_passt, zaehler_entitaeten, zaehler_nach_kwh
-from anbindung.ansicht import HAND_AUS_TEXT, NACHLEGEN_TEXT, NACHLEGEN_TEXT_BRIKETTS, QUITTIEREN_AUS_TEXT, QUITTIEREN_STOERUNG_TEXT, nachlegen_moeglich
+from anbindung.ansicht import (HAND_AUS_TEXT, NACHLEGEN_TEXT, NACHLEGEN_TEXT_BRIKETTS, QUITTIEREN_AUS_TEXT,
+                               QUITTIEREN_STOERUNG_TEXT, RESTHOLZ_AUS_TEXT, nachlegen_moeglich)
 from anbindung.ansicht import amortisation_zeigen as ansicht_amortisation
 from anbindung.ausgaenge import Ausgaenge, NEUSTART, zugewiesene_ausgaenge
 from anbindung.benachrichtigung import Benachrichtiger
@@ -504,6 +505,9 @@ class App:
                     # hält das den I-Anteil an, die Phasen laufen weiter, gestellt wird in _stellen.
                     handbetrieb=eingaben.handbetrieb or self.hand_aktiv(jetzt) or self.einmessen_handregelung,
                     brennstoff=self.brennstoff,
+                    restholz=self.restholz,
+                    ziel_auflage=self.lernstand.ziel,     # Stand des vorigen Laufs
+                    spitze_vorbei=self.lernstand.spitze_vorbei,
                 )
                 self._nachlauf_einspielen(steuerung.zustand)
                 eingaben = self._fuehler_pruefen(eingaben, steuerung.zustand.phase)
@@ -534,7 +538,7 @@ class App:
             if regelstand == NEU and self._betrieb and self.einmessen_handregelung:
                 ergebnis = self._einmessen_ergebnis(steuerung, ergebnis)
             if regelstand == NEU:
-                # Rechnet nur mit: Weder Ergebnis noch Zustand ändern sich.
+                # Ändert weder Ergebnis noch Zustand dieses Laufs.
                 await self._neben("Lernen", self._lernen, eingaben, ergebnis)
             live = self._wirklicher_zustand(jetzt)
             nachgelegt = ergebnis.regel == ZURUECK_IN_ABBRAND and nachlegen_im_abbrand(ergebnis.zustand, jetzt)
@@ -543,6 +547,7 @@ class App:
                 await self._neben("Auflagenzählung", self._auflage_pruefen, eingaben, ergebnis, nachgelegt, jetzt)
                 await self._neben("Abbranddauer", self._dauer_verfolgen, live or ergebnis.zustand, jetzt,
                                   self._auflage_beleg)
+            await self._neben("Restholz", self._restholz_pruefen, regelstand, eingaben, ergebnis, jetzt)
             marke = ((self.auflage.holz_um, self._auflage_beleg)
                      if regelstand == self.fuehrender_regelstand and self._auflage_beleg is not None else None)
             await self._neben("Verlauf", self._verlauf_schreiben, regelstand, eingaben, t_roh, jetzt, ergebnis, None,
@@ -636,6 +641,9 @@ class App:
         anzeige = self._anzeige()
         if anzeige is not None and regelstand == NEU:
             anzeige.update(lernen.werte(self.lernstand))
+        if (anzeige is not None and regelstand == NEU and self._betrieb
+                and ergebnis is not None and ergebnis.ziel is not None):
+            anzeige["ziel"] = ergebnis.ziel     # das wirksame Ziel, im Abbrand je Auflage
         if anzeige is not None and eingaben.t != t_roh:
             anzeige["t_roh"] = t_roh        # überbrückt oder um den Versatz korrigiert
         if anzeige is not None and marke is not None:
@@ -644,7 +652,7 @@ class App:
                                live=self._wirklicher_zustand(jetzt), anzeige=anzeige)
 
     def _lernen(self, eingaben: Any, ergebnis: Any) -> None:
-        """Lernen aus dem Maximum der Auflage, nur für Verlauf und Anzeige (kern/lernen.py)."""
+        """Lernen aus dem Maximum der Auflage (kern/lernen.py). Nur das Ziel erreicht im nächsten Lauf den Kern."""
         lernen.beobachten(self.lernstand, eingaben, self.parameter_neu, ergebnis.zustand.phase, ergebnis.klappe,
                           gestellt=self._betrieb)
 
@@ -1033,6 +1041,48 @@ class App:
                                                           f"Klappe {klappe:.0f} % für "
                                                           f"{self.speicher.hand_dauer_min:.0f} min."})
         return bis
+
+    # ---- Holz liegt noch drin ----------------------------------------
+
+    @property
+    def restholz(self) -> bool:
+        return self.speicher is not None and self.speicher.restholz
+
+    def restholz_setzen(self, an: bool) -> None:
+        """Einschalten nur bei eingeschalteter Regelung, Ausschalten geht immer."""
+        if an:
+            if not self._betrieb:
+                raise EinstellungsFehler(RESTHOLZ_AUS_TEXT)
+            if self.einmessen_handregelung:
+                raise EinstellungsFehler("Beim Einmessen steht die Klappe ohnehin auf 100 %.")
+        if an == self.restholz:
+            return
+        jetzt = self._uhr()
+        self.speicher.restholz_setzen(an)
+        self.verlauf.aenderung(jetzt, "restholz", not an, an)
+        text = (f"Holz liegt noch drin: Klappe mindestens {self.parameter_neu.klappe_restholz:.0f} %."
+                if an else "„Holz liegt noch drin“ gelöst, die Automatik übernimmt.")
+        self.meldungen.appendleft({"zeit": jetzt, "text": text})
+
+    def _restholz_pruefen(self, regelstand: str, eingaben: Any, ergebnis: Any, jetzt: float) -> None:
+        """Von selbst endet der Knopf mit der nächsten Auflage, mit dem Übergang vom Anheizen in den Abbrand oder
+        wenn der Ofen im Standby kalt ist. Eine geöffnete Tür allein beendet ihn nicht."""
+        if not self.restholz:
+            return
+        grund = None
+        if regelstand == self.fuehrender_regelstand and self._auflage_beleg is not None:
+            grund = "es wurde nachgelegt"
+        elif regelstand == NEU:
+            if ergebnis.uebergang == (ANHEIZEN, ABBRAND):
+                grund = "das Feuer brennt wieder"
+            elif (ergebnis.zustand.phase == STANDBY and t_gueltig(eingaben.t)
+                    and eingaben.t < self.parameter_neu.t_kalt and not self.messwertschutz.feuer_moeglich):
+                grund = "der Ofen ist kalt"
+        if grund is None:
+            return
+        self.speicher.restholz_setzen(False)
+        self.verlauf.aenderung(jetzt, "restholz", True, False)
+        self.meldungen.appendleft({"zeit": jetzt, "text": f"„Holz liegt noch drin“ beendet, {grund}."})
 
     # ---- Brennstoff (nur Regelstand neu) ------------------------------
 
