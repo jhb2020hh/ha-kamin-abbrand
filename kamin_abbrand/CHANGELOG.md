@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0
+
+- Geändert: Der Verlauf zeigt alle Linien in einem Feld. Wärmetauscher, Klappe und Pumpe, Wärmeleistung und Kaminzug haben eigene Skalen, so bleibt auch eine kleine Temperaturänderung am Wärmetauscher sichtbar. Am Handy steht rechts eine Skala, du wählst sie durch Antippen des Werts über der Grafik. Die bisherige Darstellung gibt es weiter unter „Getrennt“.
+- Geändert: Der Wärmetauscher ist von Beginn an eingeblendet, „Klappe Ist“ ausgeblendet. Hast du selbst schon Linien ein- oder ausgeblendet, bleibt deine Wahl.
+- Neu: Der Zeitraum ist frei eintragbar, von 0,25 Stunden bis 30 Tage. Lange Zeiträume werden seltener nachgeführt.
+
 ## 0.8.0
 
 Gilt alles nur bei eingeschalteter Regelung. Die neuen Vorgaben sind Startwerte aus Erfahrung, keine Literaturwerte; alle stehen unter Einstellungen → Parameter.

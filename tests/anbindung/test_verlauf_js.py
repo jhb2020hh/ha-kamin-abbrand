@@ -74,3 +74,65 @@ def test_ereignisschalter_nur_mit_ereignis_im_zeitraum():
     d = "{ tueren: [[10, 20]], auflagen: [{ zeit: 500 }] }"
     assert js(f"EREIGNISSE.map((e) => ereignisDa({d}, e, 100, 1000))") == [False, True]
     assert js("EREIGNISSE.map((e) => ereignisDa({}, e, 0, 10))") == [False, False]
+
+
+@pytest.mark.parametrize("gruppe, werte, erwartet", [
+    ("t", [20, 343], (0, 400, 100)), ("t", [20, 40], (0, 100, 20)),
+    ("twt", [20, 65], (20, 70, 10)), ("twt", [41, 43], (30, 55, 5)), ("twt", [], (20, 40, 5)),
+    ("k", [3, 7], (0, 100, 25)), ("kw", [0.5], (0, 4, 1)), ("kw", [11], (0, 15, 5)), ("zug", [3, 8], (0, 10, 2)), ("zug", [-3, 12], (-5, 15, 5))])
+def test_skalenbereich_je_gruppe(gruppe, werte, erwartet):
+    a = js(f"skalaBereich('{gruppe}', {werte})")
+    assert (a["von"], a["bis"], a["schritt"]) == erwartet
+
+
+@pytest.mark.parametrize("text, einheit, erwartet", [
+    ("2", "h", 2), ("1,5", "h", 1.5), ("1.5", "d", 36), (" 3 ", "h", 3), (",5", "h", 0.5), ("0,25", "h", 0.25), ("30", "d", 720), ("720", "h", 720),
+    ("", "h", None), ("  ", "d", None), ("0,2", "h", False), ("0", "h", False), ("721", "h", False), ("31", "d", False), ("-1", "h", False),
+    ("1,2,3", "h", False), ("abc", "h", False), ("1e2", "h", False), (".", "h", False)])
+def test_freier_zeitraum_lesen(text, einheit, erwartet):
+    ergebnis = js(f"zeitraumLesen({json.dumps(text)}, '{einheit}')")
+    assert ergebnis is erwartet if erwartet is None or erwartet is False else ergebnis == erwartet
+
+
+def test_grenzen_wie_im_server_und_nachfuehrtakt():
+    from anbindung.web import MAX_STUNDEN, MIN_STUNDEN
+    assert js("[VERLAUF_MIN_H, VERLAUF_MAX_H]") == [MIN_STUNDEN, MAX_STUNDEN]
+    assert js("[0.25, 12, 13, 48, 49, 720].map(nachfuehrTakt)") == [10000, 10000, 60000, 60000, 300000, 300000]
+
+
+def test_leertext_fuer_krumme_werte_und_tage():
+    assert js("[1, 3, 1.5, 24, 60, 72].map(zeitraumText)") == [
+        "der letzten Stunde", "den letzten 3 Stunden", "den letzten 1,5 Stunden", "den letzten 24 Stunden", "den letzten 2,5 Tagen", "den letzten 3 Tagen"]
+
+
+@pytest.mark.parametrize("tage", [1, 2, 3, 7, 14, 30])
+@pytest.mark.parametrize("anzahl", [4, 6, 15])       # 4: Handy
+def test_lange_zeitmarken_bleiben_wenige_und_auf_vollen_stunden(tage, anzahl):
+    von = 1_797_070_123
+    bis = von + tage * 86400
+    marken = js(f"zeitMarken({von}, {bis}, {anzahl}).map((z) => [z, new Date(z * 1000).getHours(), new Date(z * 1000).getMinutes()])")
+    assert 1 <= len(marken) <= anzahl + 1
+    assert all(von <= z <= bis and minute == 0 for z, _, minute in marken)
+    if (bis - von) / anzahl > 43200:
+        assert all(stunde == 0 for _, stunde, _ in marken)
+
+
+@pytest.mark.parametrize("von, tage, anzahl", [
+    ("2026-10-23T12:00:00", 4, 5), ("2027-03-26T12:00:00", 4, 5),       # Tagesschritte über die Umstellung
+    ("2026-10-24T12:00:00", 2, 5), ("2027-03-27T12:00:00", 2, 5)])      # 12-Stunden-Schritte
+def test_zeitmarken_ueber_die_zeitumstellung(von, tage, anzahl):
+    marken = js(f"(() => {{ const v = new Date('{von}').getTime() / 1000; return zeitMarken(v, v + {tage * 86400}, {anzahl})"
+                ".map((z) => [z, new Date(z * 1000).getHours()]); })()")
+    assert len(marken) >= 3 and len({z for z, _ in marken}) == len(marken)
+    assert {stunde for _, stunde in marken} <= ({0} if tage == 4 else {0, 12})
+
+
+def test_zeitbeschriftung_datum_und_uhrzeit():
+    ausdruck = ("(() => { const m = new Date('2026-12-24T00:00:00').getTime() / 1000, u = m + 43200;"
+                "return [zeitText(m, 86400, 604800), zeitText(u, 21600, 172800), zeitText(m, 21600, 172800), zeitText(m, 3600, 21600), tagUhr(u - 480)]; })()")
+    assert js(ausdruck) == ["24.12.", "12:00", "24.12.", "00:00", "Do 24.12. 11:52"]
+
+
+def test_viele_ereignisse_werden_gezaehlt():
+    assert js("ereignisseKurz(['Tür offen 3 s', 'Auflage', 'Tür offen 2 min', 'Auflage', 'Auflage'])") == ["2× Tür offen", "3× Auflage"]
+    assert js("ereignisseKurz(['Tür offen 3 s', 'Auflage'])") == ["Tür offen 3 s", "Auflage"]

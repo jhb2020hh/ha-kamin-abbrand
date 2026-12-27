@@ -21,6 +21,16 @@ const GRAFIK_FELDER = [
   { k: "kw", titel: () => "Wärmeleistung", einheit: "kW", spanne: 4, hoehe: [62, 80], marken: 2 },
   { k: "zug", titel: () => "Kaminzug", einheit: "Pa", spanne: 10, hoehe: [62, 80], marken: 2 },
 ];
+// Überlagerte Darstellung: je Gruppe eine eigene Skala in dieser Reihenfolge, die erste gezeigte steht links.
+const UEBERLAGERT_HOEHE = [300, 420];      // [schmal, breit]
+const ACHSEN = [
+  { k: "t", einheit: "°C" },
+  { k: "twt", einheit: "°C" },
+  { k: "k", einheit: "%" },
+  { k: "kw", einheit: "kW" },
+  { k: "zug", einheit: "Pa" },
+];
+const achseVon = (r) => r.k === "twt" ? "twt" : r.feld;     // Der Wärmetauscher hat hier eine eigene Skala.
 const reihenWerte = (d, k) => ((d && d[k]) || []).filter((v) => v !== null && v !== undefined);
 const reiheDa = (d, r) => ((d && d[r.k]) || []).some((v) => v !== null && v !== undefined);
 // Index der Zeit, die z am nächsten liegt (Binärsuche, die Abstände dürfen ungleich sein). -1 ohne Zeiten.
@@ -36,13 +46,41 @@ function achseRund(min, max, anzahl) {
   const schritt = [1, 2, 5, 10].map((f) => f * zehner).find((s) => s >= roh * 0.999);
   return { von: Math.floor(min / schritt + 1e-9) * schritt, bis: Math.ceil(max / schritt - 1e-9) * schritt, schritt };
 }
-const ZEIT_SCHRITTE = [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360].map((m) => m * 60);
-// Zeitmarken auf vollen Minuten oder Stunden der Ortszeit, höchstens `anzahl` Stück.
+// Skalenbereich einer Gruppe in der überlagerten Darstellung, aus den Werten im Zeitraum.
+function skalaBereich(k, werte) {
+  if (k === "k") return { von: 0, bis: 100, schritt: 25 };
+  // Nicht Math.min(...werte): Die Liste darf beliebig lang sein.
+  const tief = werte.reduce((a, b) => Math.min(a, b), Infinity), hoch = werte.reduce((a, b) => Math.max(a, b), -Infinity);
+  if (k === "twt") {      // nicht ab 0, mindestens 20 K, sonst wird aus Rauschen ein Gebirge
+    if (!werte.length) return achseRund(20, 40, 5);
+    const mitte = (tief + hoch) / 2;
+    return hoch - tief < 20 ? achseRund(mitte - 10, mitte + 10, 5) : achseRund(tief, hoch, 5);
+  }
+  const [spanne, anzahl] = { t: [100, 6], kw: [4, 4], zug: [10, 5] }[k];
+  return achseRund(Math.min(0, tief), Math.max(spanne, hoch), anzahl);
+}
+const ZEIT_SCHRITTE = [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 720, 1440, 2880, 7200, 10080].map((m) => m * 60);
+const zeitSchritt = (von, bis, anzahl) => ZEIT_SCHRITTE.find((s) => (bis - von) / s <= anzahl) || ZEIT_SCHRITTE[ZEIT_SCHRITTE.length - 1];
+// Zeitmarken auf vollen Minuten oder Stunden der Ortszeit, höchstens etwa `anzahl` Stück.
 function zeitMarken(von, bis, anzahl) {
-  const schritt = ZEIT_SCHRITTE.find((s) => (bis - von) / s <= anzahl) || 43200;
-  const versatz = new Date(von * 1000).getTimezoneOffset() * 60, marken = [];
-  for (let z = Math.ceil((von - versatz) / schritt) * schritt + versatz; z <= bis; z += schritt) marken.push(z);
-  return marken;
+  const schritt = zeitSchritt(von, bis, anzahl), marken = [];
+  if (schritt < 3600) {
+    const versatz = new Date(von * 1000).getTimezoneOffset() * 60;
+    for (let z = Math.ceil((von - versatz) / schritt) * schritt + versatz; z <= bis; z += schritt) marken.push(z);
+    return marken;
+  }
+  // Ab einer Stunde nach dem Kalender, damit die Marken auch über die Zeitumstellung auf runden Uhrzeiten bleiben.
+  const start = new Date(von * 1000), tage = Math.max(1, schritt / 86400), stunde = Math.min(schritt / 3600, 24);
+  for (let t = 0; ; t++) {
+    const tag = new Date(start.getFullYear(), start.getMonth(), start.getDate() + t);
+    if (tag.getTime() / 1000 > bis) return marken;
+    // Mehrtagesschritte zählen ab einem festen Tag, sonst springen die Marken beim Nachführen.
+    if (Date.UTC(tag.getFullYear(), tag.getMonth(), tag.getDate()) / 86400000 % tage) continue;
+    for (let s = 0; s < 24; s += stunde) {
+      const z = new Date(tag.getFullYear(), tag.getMonth(), tag.getDate(), s).getTime() / 1000;
+      if (z >= von && z <= bis && z > (marken[marken.length - 1] || 0)) marken.push(z);
+    }
+  }
 }
 // Zusammenhängende Abschnitte gleicher Phase: [{phase, von, bis}]. Jeder reicht bis zum Beginn des nächsten.
 function phasenAbschnitte(zeiten, phasen) {
@@ -73,6 +111,20 @@ function ereignisTexte(zeiten, i, tueren, auflagen, toleranz = 0) {
     ...(auflagen || []).filter((a) => bei(a.zeit)).map(auflageName)];
 }
 const uhrKurz = (z) => new Date(z * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+const datumKurz = (z) => new Date(z * 1000).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
+const tagUhr = (z) => `${["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"][new Date(z * 1000).getDay()]} ${datumKurz(z)} ${uhrKurz(z)}`;
+// Beschriftung der Zeitachse: ab Tagesschritten das Datum, sonst die Uhrzeit, um Mitternacht bei mehr als einem Tag das Datum.
+function zeitText(z, schritt, spanne) {
+  const d = new Date(z * 1000);
+  return schritt >= 86400 || (spanne > 86401 && !d.getHours() && !d.getMinutes()) ? datumKurz(z) : uhrKurz(z);
+}
+// Bei langen Zeiträumen fallen viele Ereignisse auf eine Stelle: dann nur noch zählen.
+function ereignisseKurz(texte) {
+  if (texte.length <= 2) return texte;
+  const zahlen = new Map();
+  for (const t of texte) { const n = t.startsWith("Tür") ? "Tür offen" : t; zahlen.set(n, (zahlen.get(n) || 0) + 1); }
+  return [...zahlen].map(([n, anzahl]) => `${anzahl}× ${n}`);
+}
 
 // ---- Grafik ------------------------------------------------------------
 const GRAFIK_HALTEN_MS = 350;       // So lange ruhig halten führt das Fadenkreuz auch ohne Wischen.
@@ -91,13 +143,16 @@ function textBreite(text, schrift) {
    tueren [[von, bis]] als Band und auflagen [{zeit, art}] als Linie mit Dreieck;
    bezug(zeit, istLetzter) → Text neben der Uhrzeit; marker [{zeit, text, titel}]; zusatz(g) zeichnet eigene Ebenen;
    tipp(zeit) beim Antippen einer freien Stelle (oder Eingabetaste); griff(g, x, y, ziel, finger) → null oder
-   {zeit, ziehen(zeit), fertig(zeit), antippen(), abbruch()}. */
+   {zeit, ziehen(zeit), fertig(zeit), antippen(), abbruch()};
+   ueberlagert: alle Reihen in einem Feld, je Gruppe eine Skala (ACHSEN). */
 function grafik(daten, optionen = {}) {
   const NS = "http://www.w3.org/2000/svg", nr = ++grafikNr;
   const s = (tag, a, text) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); if (text !== undefined) e.textContent = text; return e; };
   let d = daten || {}, o = optionen;
   let breite = 0, bild = null;              // bild: Maße und Elemente der gezeichneten Grafik
   let wahl = null;                          // gewählte Zeit, null = neuester Wert
+  let achseWahl = null;                     // schmal und überlagert: Gruppe der rechten Achse
+  try { achseWahl = localStorage.getItem(VERLAUF_ACHSE_KEY); } catch (_) { /* Speicher gesperrt */ }
   let finger = null, wartend = null, takt = 0, zeigerX = 0, uhrHalten = 0, uhrNachlauf = 0, uhrSprache = 0;
 
   const aUhr = h("b", { klasse: "ablese-uhr" }), aBezug = h("span", { klasse: "ablese-bezug" });
@@ -114,11 +169,20 @@ function grafik(daten, optionen = {}) {
   const aufbau = () => {
     const an = aktiveReihen(), sch = schmal() ? 0 : 1, tuer = (!!o.tuer && (d.tuer || []).includes(1)) || (o.tueren || []).length > 0;
     let y = 22 + (tuer ? 9 : 0);
+    if (o.ueberlagert) {
+      const oben = y + 24, unten = oben + UEBERLAGERT_HOEHE[sch];
+      const felder = ACHSEN.map((f) => ({ ...f, oben, unten, reihen: an.filter((r) => achseVon(r) === f.k) })).filter((f) => f.reihen.length);
+      const rechte = felder.slice(1);
+      // Schmal passt nur eine rechte Achse. Eine gemerkte, gerade nicht mögliche Wahl bleibt gemerkt.
+      const gewaehlt = sch ? null : rechte.find((f) => f.k === achseWahl) || rechte[0];
+      const achsen = sch ? rechte : rechte.filter((f) => f === gewaehlt);
+      return { an, felder, achsen, gewaehlt, tuer, plotUnten: unten, gesamt: unten + 26, rand: achsen.length ? achsen.length * 36 + 4 : 10 };
+    }
     const felder = GRAFIK_FELDER.filter((f) => an.some((r) => r.feld === f.k)).map((f) => {
       const oben = y + 24, hoehe = f.hoehe[sch]; y = oben + hoehe;
       return { ...f, oben, unten: y, reihen: an.filter((r) => r.feld === f.k) };
     });
-    return { an, felder, tuer, plotUnten: y, gesamt: y + 26 };
+    return { an, felder, tuer, plotUnten: y, gesamt: y + 26, rand: 10 };
   };
   const hinweisText = () => {
     const n = zeiten().length;
@@ -130,17 +194,42 @@ function grafik(daten, optionen = {}) {
 
   // ---- Ablesezeile ----
   let ableseFelder = [];
-  const ableseBauen = (an) => {
+  const achseNehmen = (k) => {
+    achseWahl = k;
+    try { localStorage.setItem(VERLAUF_ACHSE_KEY, k); } catch (_) { /* Speicher gesperrt */ }
+    zeichnen();
+  };
+  const ableseBauen = ({ an, felder, gewaehlt }) => {
+    const fokus = aFelder.contains(document.activeElement) ? document.activeElement.dataset.k : null;
     const haupt = an.filter((r) => !an.some((q) => q.k === r.zu));
     ableseFelder = haupt.map((r) => ({ r, unter: an.find((q) => q.zu === r.k), wert: h("span", {}), klein: h("div", { klasse: "ablese-unter" }) }));
     aFelder.classList.toggle("vier", haupt.length === 4);
     aFelder.replaceChildren(...ableseFelder.map((f) => h("div", { klasse: "ablese-feld", stil: `--c:var(${f.r.farbe})` },
       h("div", { klasse: "ablese-name" }, h("i", { klasse: f.r.strich ? "gestrichelt" : "" }), f.r.kurz && !f.r.zu ? f.r.kurz : f.r.name),
       h("div", { klasse: "ablese-wert" }, f.wert, h("small", {}, f.r.einheit)), f.unter && f.klein)));
+    // Schmal wählt Antippen die Gruppe der rechten Achse; die Gruppe links ist immer zu sehen.
+    if (!gewaehlt) { ablese.setAttribute("aria-hidden", "true"); return; }
+    ablese.removeAttribute("aria-hidden");
+    haupt.forEach((r, i) => {
+      const el = aFelder.children[i], k = achseVon(r);
+      if (k === felder[0].k) return;
+      el.classList.add("waehlbar"); el.classList.toggle("gewaehlt", k === gewaehlt.k);
+      el.setAttribute("role", "button"); el.setAttribute("tabindex", "0"); el.setAttribute("data-k", r.k);
+      el.setAttribute("aria-pressed", String(k === gewaehlt.k)); el.setAttribute("title", "Skala rechts zeigen");
+      el.addEventListener("click", () => achseNehmen(k));
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); achseNehmen(k); } });
+      if (r.k === fokus) el.focus({ preventScroll: true });
+    });
   };
-  const ereignisse = (i) => ereignisTexte(zeiten(), i, o.tueren, o.auflagen,
-    bild ? 5 * (bild.bis - bild.von) / (bild.rechts - bild.links) : 0);   // 5 px nach beiden Seiten
-  const werteText = (i) => [uhrKurz(zeiten()[i]), (d.phase || [])[i], ...ereignisse(i), ...aktiveReihen().map((r) => { const v = (d[r.k] || [])[i]; return v === null || v === undefined ? null : `${r.name} ${zahl(v, r.stellen || 0)} ${r.einheit}`; })].filter(Boolean).join(", ");
+  // Über 24 h steht der Tag dabei. Nur beim gewählten Zeitraum, das Einmessen bleibt wie es ist.
+  const lang = () => !!bild && o.von !== undefined && bild.bis - bild.von > 86401;
+  const zeitName = (z) => lang() ? tagUhr(z) : uhrKurz(z);
+  const ereignisse = (i) => {
+    const t = ereignisTexte(zeiten(), i, o.tueren, o.auflagen,
+      bild ? 5 * (bild.bis - bild.von) / (bild.rechts - bild.links) : 0);   // 5 px nach beiden Seiten
+    return lang() ? ereignisseKurz(t) : t;
+  };
+  const werteText = (i) => [zeitName(zeiten()[i]), (d.phase || [])[i], ...ereignisse(i), ...aktiveReihen().map((r) => { const v = (d[r.k] || [])[i]; return v === null || v === undefined ? null : `${r.name} ${zahl(v, r.stellen || 0)} ${r.einheit}`; })].filter(Boolean).join(", ");
   const ansagen = () => {
     const i = index();
     if (i < 0) return;
@@ -154,7 +243,8 @@ function grafik(daten, optionen = {}) {
     if (!bild || i < 0) return;
     const z = zeiten()[i], fest = wahl !== null, phase = (d.phase || [])[i], heute = new Date().toDateString() === new Date(z * 1000).toDateString();
     ablese.classList.toggle("aktiv", fest);
-    aUhr.textContent = (o.bezug || heute ? "" : new Date(z * 1000).toLocaleDateString("de-DE", { weekday: "short" }) + " ") + uhrKurz(z);
+    ablese.classList.toggle("lang", lang());
+    aUhr.textContent = lang() ? tagUhr(z) : (o.bezug || heute ? "" : new Date(z * 1000).toLocaleDateString("de-DE", { weekday: "short" }) + " ") + uhrKurz(z);
     aBezug.textContent = o.bezug ? o.bezug(z, i === zeiten().length - 1) : "";
     aName.textContent = phase || "–";
     aPunkt.style.background = `var(${PHASE_FARBE[phase] || "--standby"})`;
@@ -169,7 +259,7 @@ function grafik(daten, optionen = {}) {
       if (da) p.el.setAttribute("transform", `translate(${px.toFixed(1)} ${p.y(v).toFixed(1)})`);
     }
     bild.faden.setAttribute("visibility", fest ? "visible" : "hidden");
-    const fahnentext = [uhrKurz(z), ...ereignisse(i)].join(" · ");
+    const fahnentext = [zeitName(z), ...ereignisse(i)].join(" · ");
     const halb = Math.min(Math.max(23, Math.ceil(textBreite(fahnentext, "600 12px system-ui, sans-serif") / 2) + 7), breite / 2);
     const fx = Math.min(Math.max(px, halb), breite - halb);   // Mitte der Zeitfahne, Marken darunter weichen ihr aus
     for (const m of bild.zeitTexte) m.el.setAttribute("visibility", fest && Math.abs(m.xm - fx) < halb + 19 ? "hidden" : "visible");
@@ -192,11 +282,11 @@ function grafik(daten, optionen = {}) {
     buehne.style.height = `${a.gesamt}px`;
     bild = null;
     if (text) return;
-    ableseBauen(a.an);
+    ableseBauen(a);
     buehne.setAttribute("aria-valuemax", zeiten().length - 1);
     buehne.setAttribute("aria-label", `Verlauf: ${a.an.map((r) => r.name).join(", ")}. Pfeiltasten wählen den Zeitpunkt.`);
     if (!breite) return;        // Die Breite meldet der ResizeObserver, noch vor dem ersten Bild.
-    const zs = zeiten(), n = zs.length, L = 34, R = 10;
+    const zs = zeiten(), n = zs.length, L = 34, R = a.rand;
     const von = o.von === undefined ? zs[0] : Math.min(o.von, zs[n - 1]), bis = Math.max(o.bis === undefined ? zs[n - 1] : o.bis, von + 1);
     const breit = breite - L - R, x = (z) => L + (z - von) / (bis - von) * breit;
     const svg = s("svg", { width: breite, height: a.gesamt, "aria-hidden": "true", focusable: "false" });
@@ -229,22 +319,39 @@ function grafik(daten, optionen = {}) {
     svg.append(band);
 
     // Zeitachse
-    const zeitTexte = [], marken = zeitMarken(von, bis, Math.max(2, Math.floor(breit / 62)));
-    for (const z of marken) {
-      const xm = x(z);
-      for (const f of a.felder) svg.append(s("line", { x1: xm, x2: xm, y1: f.oben, y2: f.unten, class: "gitter" }));
-      if (xm > L + 12 && xm < breite - 16) { const el = s("text", { x: xm, y: a.plotUnten + 18, "text-anchor": "middle" }, uhrKurz(z)); zeitTexte.push({ xm, el }); svg.append(el); }
+    const anzahl = Math.max(2, Math.floor(breit / 62)), zeitAbstand = zeitSchritt(von, bis, anzahl);
+    const zeitTexte = [];
+    for (const z of zeitMarken(von, bis, anzahl)) {
+      const xm = x(z), text = zeitText(z, zeitAbstand, bis - von);
+      for (const f of o.ueberlagert ? a.felder.slice(0, 1) : a.felder) svg.append(s("line", { x1: xm, x2: xm, y1: f.oben, y2: f.unten, class: "gitter" }));
+      if (xm > L + 12 && xm < breite - (text.includes(":") ? 16 : 19)) { const el = s("text", { x: xm, y: a.plotUnten + 18, "text-anchor": "middle" }, text); zeitTexte.push({ xm, el }); svg.append(el); }
     }
 
     const linien = s("g", { "clip-path": `url(#${clip})` }), punkte = [];
-    for (const f of a.felder) {
+    // Überlagert von hinten nach vorn, damit Abgas obenauf liegt.
+    for (const f of o.ueberlagert ? [...a.felder].reverse() : a.felder) {
       const werte = f.reihen.flatMap((r) => reihenWerte(d, r.k));
-      const sk = f.fest || achseRund(Math.min(0, ...werte), Math.max(f.spanne, ...werte), f.marken);
+      const sk = o.ueberlagert ? skalaBereich(f.k, werte) : f.fest || achseRund(Math.min(0, ...werte), Math.max(f.spanne, ...werte), f.marken);
       const y = (v) => f.unten - (v - sk.von) / (sk.bis - sk.von) * (f.unten - f.oben);
-      svg.append(s("text", { x: L, y: f.oben - 8, class: "feld-titel" }, `${f.titel(f.reihen)} in ${f.einheit}`));
-      for (let v = sk.von; v <= sk.bis + sk.schritt / 2; v += sk.schritt) {
-        svg.append(s("line", { x1: L, x2: breite - R, y1: y(v), y2: y(v), class: Math.abs(v) < sk.schritt / 1e6 ? "gitter null" : "gitter" }));
-        svg.append(s("text", { x: L - 7, y: y(v) + 4, "text-anchor": "end" }, zahl(Math.abs(v) < 1e-9 ? 0 : v, sk.schritt >= 1 ? 0 : 1)));
+      const links = !o.ueberlagert || f.k === a.felder[0].k;
+      const platz = o.ueberlagert ? a.achsen.findIndex((q) => q.k === f.k) : -1;    // Nummer der rechten Achse
+      if (!o.ueberlagert) svg.append(s("text", { x: L, y: f.oben - 8, class: "feld-titel" }, `${f.titel(f.reihen)} in ${f.einheit}`));
+      if (links || platz >= 0) {
+        const mix = `color-mix(in srgb, var(${f.reihen[0].farbe}) 75%, var(--fg))`;      // nur Pumpe gezeigt: deren Farbe
+        const x0 = breite - R + platz * 36;       // Beginn der rechten Achse
+        const tx = links ? L - 7 : x0 + 7;
+        const beschriftung = (ya, text, klasse) => {
+          const p = { x: tx, y: ya, "text-anchor": links ? "end" : "start" };
+          if (o.ueberlagert) p.style = `fill:${mix}`;
+          if (klasse) p.class = klasse;
+          svg.append(s("text", p, text));
+        };
+        if (o.ueberlagert) beschriftung(f.oben - 10, f.einheit, "achse-einheit");
+        for (let v = sk.von; v <= sk.bis + sk.schritt / 2; v += sk.schritt) {
+          if (links) svg.append(s("line", { x1: L, x2: breite - R, y1: y(v), y2: y(v), class: Math.abs(v) < sk.schritt / 1e6 ? "gitter null" : "gitter" }));
+          else svg.append(s("line", { x1: x0, x2: x0 + 4, y1: y(v), y2: y(v), style: `stroke:${mix}` }));
+          beschriftung(y(v) + 4, zahl(Math.abs(v) < 1e-9 ? 0 : v, sk.schritt >= 1 ? 0 : 1));
+        }
       }
       for (const r of [...f.reihen].reverse()) {
         const teile = [];       // Abschnitte ohne Lücke
@@ -256,7 +363,7 @@ function grafik(daten, optionen = {}) {
           else { teil.p += r.stufe ? `H${px}V${py}` : `L${px} ${py}`; teil.x1 = px; }
         });
         const farbeR = `var(${r.farbe})`;
-        if (r.flaeche) linien.append(s("path", { d: teile.map((t) => `${t.p}L${t.x1} ${y(Math.max(sk.von, 0)).toFixed(1)}H${t.x0}Z`).join(""), style: `fill:${farbeR}`, class: "wertflaeche" }));
+        if (r.flaeche && (!o.ueberlagert || r.k === "t")) linien.append(s("path", { d: teile.map((t) => `${t.p}L${t.x1} ${y(Math.max(sk.von, 0)).toFixed(1)}H${t.x0}Z`).join(""), style: `fill:${farbeR}`, class: "wertflaeche" }));
         const p = { d: teile.map((t) => t.p).join(""), class: "wertlinie", "stroke-width": r.breite, style: `stroke:${farbeR}` };
         if (r.strich) { p["stroke-dasharray"] = r.strich; p["stroke-linecap"] = "butt"; }
         linien.append(s("path", p));
@@ -420,18 +527,40 @@ const EREIGNISSE = [
 const ereignisDa = (d, e, von, bis) => ((d && d[e.k]) || []).some((x) => e.bis(x) >= von && e.von(x) <= bis);
 
 // ---- Verlauf: Seite ----------------------------------------------------
-const VERLAUF_STUNDEN = [1, 3, 6, 12];      // Der Server liefert höchstens 12 h (MAX_STUNDEN in web.py).
+const VERLAUF_STUNDEN = [1, 3, 6, 12];      // Feste Knöpfe, daneben ein freier Wert.
+const VERLAUF_MIN_H = 0.25, VERLAUF_MAX_H = 720;    // wie MIN_STUNDEN und MAX_STUNDEN in web.py
 let stunden = 3;
+let freiEingabe = null;                     // {text, einheit}, solange der freie Zeitraum gilt
+// Freie Eingabe: null = leer, false = ungültig, sonst Stunden. einheit: "h" oder "d".
+function zeitraumLesen(text, einheit) {
+  const t = String(text).trim();
+  if (!t) return null;
+  if (!/^(\d+([.,]\d*)?|[.,]\d+)$/.test(t)) return false;
+  const h = Number(t.replace(",", ".")) * (einheit === "d" ? 24 : 1);
+  return h >= VERLAUF_MIN_H && h <= VERLAUF_MAX_H ? h : false;
+}
+function zeitraumText(h) {
+  const wert = (w) => w.toLocaleString("de-DE", { maximumFractionDigits: 2 });
+  if (h === 1) return "der letzten Stunde";
+  return h >= 48 && Number.isInteger(h / 12) ? `den letzten ${wert(h / 24)} Tagen` : `den letzten ${wert(h)} Stunden`;
+}
+// Lange Zeiträume ändern sich langsam und sind teuer zu lesen.
+const nachfuehrTakt = (h) => h <= 12 ? 10000 : h <= 48 ? 60000 : 300000;
+const VERLAUF_ANSICHT_KEY = "kamin.verlauf.ansicht";
+const VERLAUF_ACHSE_KEY = "kamin.verlauf.achse";
+let verlaufGetrennt = false;
+try { verlaufGetrennt = localStorage.getItem(VERLAUF_ANSICHT_KEY) === "getrennt"; } catch (_) { /* Speicher gesperrt */ }
 const VERLAUF_AUS_KEY = "kamin.verlauf.aus";
 function verlaufAusLesen() {
   try { const w = JSON.parse(localStorage.getItem(VERLAUF_AUS_KEY)); if (Array.isArray(w)) return new Set(w); } catch (_) { /* Speicher gesperrt */ }
-  return new Set(["twt"]);
+  return new Set(["klappe_ist"]);
 }
 function verlaufAusMerken() { try { localStorage.setItem(VERLAUF_AUS_KEY, JSON.stringify([...verlaufAus])); } catch (_) { /* Speicher gesperrt */ } }
 const verlaufAus = verlaufAusLesen();
 function verlaufBezug(z, istLetzter) {
   const alter = Math.max(0, Date.now() / 1000 - z);
-  return istLetzter && alter < 90 ? "jetzt" : `vor ${dauer(alter)}`;
+  if (istLetzter && alter < 90) return "jetzt";
+  return alter >= 172800 ? `vor ${Math.floor(alter / 86400)} Tagen` : `vor ${dauer(alter)}`;
 }
 // Lädt den offenen Verlauf neu, damit das Zeitfenster mitläuft; gesetzt von verlaufZeichnen.
 let verlaufNachfuehren = null;
@@ -440,16 +569,49 @@ async function verlaufZeichnen() {
   let daten = null, anfrage = 0;
   const legende = h("div", { klasse: "legende", role: "group", "aria-label": "Linien ein- und ausblenden" });
   const zeitwahl = h("div", { klasse: "zeitwahl", role: "group", "aria-label": "Zeitraum" }, VERLAUF_STUNDEN.map((n) => h("button", { type: "button", "data-n": n, "aria-label": n === 1 ? "1 Stunde" : `${n} Stunden`,
-    onclick: () => { if (stunden === n && daten) return; stunden = n; zeitMarkieren(); laden(); } }, `${n} h`)));
-  const zeitMarkieren = () => zeitwahl.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.n === stunden)));
+    onclick: () => {
+      const gleich = stunden === n && daten;
+      stunden = n; freiEingabe = null; feld.value = ""; ungueltig(false); zeitMarkieren();
+      if (!gleich) laden();
+    } }, `${n} h`)));
+  const feld = h("input", { type: "text", inputmode: "decimal", autocomplete: "off", enterkeyhint: "done", placeholder: "frei", "aria-label": "Freier Zeitraum", "aria-describedby": "zeit-hinweis",
+    onchange: () => freiNehmen(), onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); freiNehmen(); } } });
+  const einheit = h("select", { "aria-label": "Einheit des freien Zeitraums", onchange: () => freiNehmen() }, h("option", { value: "h" }, "Stunden"), h("option", { value: "d" }, "Tage"));
+  if (freiEingabe) { feld.value = freiEingabe.text; einheit.value = freiEingabe.einheit; }
+  const freiFeld = h("div", { klasse: "zeitfrei" }, feld, einheit);
+  const zeitHinweis = h("p", { klasse: "zeit-hinweis warnung", id: "zeit-hinweis", role: "alert" });
+  const ungueltig = (ja) => {
+    if (ja) feld.setAttribute("aria-invalid", "true"); else feld.removeAttribute("aria-invalid");
+    zeitHinweis.textContent = ja ? "Bitte 0,25 Stunden bis 30 Tage (720 Stunden) eingeben." : "";
+  };
+  const freiNehmen = () => {
+    const wert = zeitraumLesen(feld.value, einheit.value);
+    if (wert === false) return ungueltig(true);
+    ungueltig(false);
+    if (wert === null) return;
+    const gleich = stunden === wert && daten;
+    stunden = wert; freiEingabe = { text: feld.value.trim(), einheit: einheit.value }; zeitMarkieren();
+    if (!gleich) laden();      // Enter meldet sich zweimal: als Taste und als Änderung.
+  };
+  const zeitMarkieren = () => {
+    zeitwahl.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(!freiEingabe && +b.dataset.n === stunden)));
+    freiFeld.classList.toggle("aktiv", !!freiEingabe);
+  };
+  const ansicht = h("div", { klasse: "zeitwahl ansichtwahl", role: "group", "aria-label": "Darstellung" }, [["Überlagert", false], ["Getrennt", true]].map(([name, getrennt]) => h("button", { type: "button",
+    "aria-pressed": String(verlaufGetrennt === getrennt), onclick: (e) => {
+      verlaufGetrennt = getrennt;
+      try { localStorage.setItem(VERLAUF_ANSICHT_KEY, getrennt ? "getrennt" : "ueberlagert"); } catch (_) { /* Speicher gesperrt */ }
+      for (const b of ansicht.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+      if (daten) zeichnen();
+    } }, name)));
   const optionen = () => {
     const zs = daten.zeit || [], letzte = zs[zs.length - 1], jetzt = Date.now() / 1000, spanne = daten.stunden * 3600;
     // Immer der ganze gewählte Zeitraum bis jetzt. Geht die Uhr des Geräts falsch, zählt der letzte Messwert.
     const bis = letzte === undefined || (jetzt > letzte && jetzt - letzte < spanne) ? jetzt : letzte;
-    return { reihen: REIHEN.filter((r) => !verlaufAus.has(r.k)), von: bis - spanne, bis, bezug: verlaufBezug,
+    return { reihen: REIHEN.filter((r) => !verlaufAus.has(r.k)), von: bis - spanne, bis, bezug: verlaufBezug, ueberlagert: !verlaufGetrennt,
       tueren: verlaufAus.has("tueren") ? [] : (daten.tueren || []).filter((t) => t[1] >= bis - spanne),
       auflagen: verlaufAus.has("auflagen") ? [] : daten.auflagen,
-      leer: `In ${daten.stunden === 1 ? "der letzten Stunde" : `den letzten ${daten.stunden} Stunden`} gibt es keine Messwerte.` };
+      leer: `In ${zeitraumText(daten.stunden)} gibt es keine Messwerte.` };
   };
   const bild = h("div", { klasse: "verlauf-laden leise" }, "Wird geladen …");
   const karte = h("div", { klasse: "karte verlauf-karte" }, bild, legende);
@@ -463,10 +625,12 @@ async function verlaufZeichnen() {
     if (alt.length === da.length && alt.every((b, i) => b.dataset.k === da[i].k)) alt.forEach((b) => b.setAttribute("aria-pressed", String(!verlaufAus.has(b.dataset.k))));
     else legende.replaceChildren(...reihenSchalter(da, (r) => !verlaufAus.has(r.k), (r) => { if (verlaufAus.has(r.k)) verlaufAus.delete(r.k); else verlaufAus.add(r.k); verlaufAusMerken(); zeichnen(); }));
   };
+  let laufend = 0, begonnen = 0;          // offene Abfragen und Beginn der letzten
   // still = Nachführen im Hintergrund: Bei einem Fehler bleibt die alte Grafik stehen.
   const laden = async (still = false) => {
     const nr = ++anfrage, n = stunden;
     if (!still) karte.classList.add("laedt");
+    laufend++; begonnen = Date.now();
     try {
       const neu = await api(`api/verlauf?stunden=${n}`);
       if (nr !== anfrage || !karte.isConnected) return;
@@ -475,11 +639,13 @@ async function verlaufZeichnen() {
       if (still || nr !== anfrage) return;
       daten = null;
       if (kurve) kurve.melden(f.message); else bild.textContent = f.message;
-    }
+    } finally { laufend--; }
     if (nr === anfrage) karte.classList.remove("laedt");
   };
-  verlaufNachfuehren = () => laden(true);
+  // app.js ruft alle 10 s; etwas Spiel, damit der Zeitgeber nicht knapp einen Takt verpasst.
+  verlaufNachfuehren = () => { if (!laufend && Date.now() - begonnen >= nachfuehrTakt(stunden) - 1500) laden(true); };
   zeitMarkieren();
-  zeige(h("div", { klasse: "kopf verlauf-kopf" }, h("h1", {}, "Verlauf"), zeitwahl), karte);
+  zeige(h("div", { klasse: "kopf verlauf-kopf" }, h("h1", {}, "Verlauf"), ansicht,
+    h("div", { klasse: "verlauf-zeitraum" }, zeitwahl, freiFeld), zeitHinweis), karte);
   laden();
 }

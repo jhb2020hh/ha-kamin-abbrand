@@ -255,7 +255,10 @@ Die Vorgaben zu Ausbrand, Glut und „Holz liegt noch drin“ sind Startwerte au
 
 ## Verlauf ansehen
 
-Die Seite **Verlauf** zeigt die letzten 1, 3, 6 oder 12 Stunden. Oben stehen der neueste Wert und die Phase.
+Die Seite **Verlauf** zeigt die letzten 1, 3, 6 oder 12 Stunden oder einen eigenen Zeitraum. Oben stehen der neueste Wert und die Phase.
+
+- **Zeitraum:** Trage neben den Knöpfen eine Zahl ein und wähle „Stunden“ oder „Tage“, zum Beispiel 1,5 Stunden oder 7 Tage. Möglich sind 0,25 Stunden bis 30 Tage, ältere Daten bewahrt die App nicht auf. Über 12 Stunden führt die Seite jede Minute nach, über 2 Tage alle 5 Minuten.
+- **Überlagert oder getrennt:** „Überlagert“ legt alle Linien in ein Feld. Links steht die Skala der Abgastemperatur, rechts in der jeweiligen Farbe die Skalen für Wärmetauscher (°C, an seine Werte angepasst), Klappe und Pumpe (%), Wärmeleistung (kW) und Kaminzug (Pa). Blendest du das Abgas aus, rückt die nächste Skala nach links. Auf schmalen Bildschirmen ist rechts Platz für eine Skala: Tippe oben auf einen Wert, um seine zu sehen. „Getrennt“ zeigt je Einheit ein eigenes Feld.
 
 - **Ablesen:** Wische waagerecht über die Grafik oder halte den Finger kurz ruhig, dann zeigt die Zeile die Werte zu diesem Zeitpunkt. Nach dem Loslassen springt sie zurück auf den neuesten Wert.
 - **Phase und Linien:** Das farbige Band zeigt die Phase. Mit den Schaltern unter der Grafik blendest du Linien aus und ein. Linien ohne Daten, zum Beispiel der Kaminzug ohne Drucksensor, erscheinen nicht.

@@ -425,6 +425,18 @@ def test_verlauf_zug_fehlt_ohne_rolle_und_service_zaehlt_alle_dateien():
     mit_web(p)
 
 
+@pytest.mark.parametrize("angabe, stunden", [
+    ("", 3.0), ("abc", 3.0), ("nan", 3.0), ("inf", 3.0), ("0", 0.25), ("-5", 0.25), ("0.25", 0.25), ("1.5", 1.5), ("168", 168.0), ("100000", 720.0)])
+def test_verlauf_zeitraum_wird_begrenzt(monkeypatch, angabe, stunden):
+    gelesen = []
+    monkeypatch.setattr("anbindung.ansicht.verlauf_lesen", lambda ordner, h, **kw: gelesen.append(h) or {})
+
+    async def p(ober, *_):
+        assert (await ober.get(f"/api/verlauf?stunden={angabe}")).status == 200
+        assert gelesen == [stunden]
+    mit_web(p)
+
+
 def _schwingender_verlauf(tmp, betrieb):
     """Zwei Abbrände von gestern, die wie am 15.11. nach dem Start mit 3 min Periode nachschwingen."""
     import datetime

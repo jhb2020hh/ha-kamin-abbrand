@@ -7,6 +7,7 @@ keinen eigenen Weg in Home Assistant, und ob der Betrieb erlaubt ist, entscheide
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import hmac
 import logging
@@ -43,9 +44,11 @@ STATIK_DATEIEN = ("app.js", "verlauf.js", "einmessen.js", "app.css", "verlauf.cs
 PORT_INTEGRATION = 8100
 STATIK = Path(__file__).parent.parent / "web"
 KATALOG_GUELTIG_S = 10.0
-MAX_STUNDEN = 12.0
+MAX_STUNDEN = 720.0             # 30 Tage, länger wird nicht aufbewahrt
+MIN_STUNDEN = 0.25
+LANG_AB_STUNDEN = 12.0          # Darüber nacheinander lesen, sonst bremsen mehrere offene Seiten den Regler
 MAX_KWH = 1_000_000.0
-VERSION = "0.8.0"     # Wie version in config.yaml, ein Test prüft das.
+VERSION = "0.9.0"     # Wie version in config.yaml, ein Test prüft das.
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -57,6 +60,7 @@ class Webserver:
     ) -> None:
         self.app = app
         self.ordner = Path(verlauf_ordner)
+        self._lange_abfrage = asyncio.Lock()
         self._proxy = proxy
         self._host = host
         self._ports = (port_oberflaeche, port_integration)
@@ -170,10 +174,12 @@ class Webserver:
         return web.json_response(ansicht.status(self.app))
 
     async def _verlauf(self, anfrage: web.Request) -> web.Response:
-        stunden = min(max(float(anfrage.query.get("stunden", 3)), 1.0), MAX_STUNDEN)
+        stunden = als_zahl(anfrage.query.get("stunden", 3))     # Unsinn, nan und inf: Vorgabe
+        stunden = min(max(3.0 if stunden is None else stunden, MIN_STUNDEN), MAX_STUNDEN)
         # Ohne Kaminzug fehlt die Spalte ganz. Früher Aufgezeichnetes zeigt sie nach dem Abwählen auch nicht mehr.
         mit_zug = bool(self.app.speicher and self.app.speicher.rollen.get("druck"))
-        daten = await asyncio.to_thread(ansicht.verlauf_lesen, self.ordner, stunden, mit_zug=mit_zug)
+        async with self._lange_abfrage if stunden > LANG_AB_STUNDEN else contextlib.nullcontext():
+            daten = await asyncio.to_thread(ansicht.verlauf_lesen, self.ordner, stunden, mit_zug=mit_zug)
         return web.json_response(daten)
 
     async def _wirtschaft(self, anfrage: web.Request) -> web.Response:

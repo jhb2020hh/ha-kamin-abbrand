@@ -64,12 +64,30 @@
 .zeitwahl button { font: inherit; color: var(--fg); background: none; border: 0; border-radius: 7px; min-height: 34px; min-width: 62px; padding: 4px 12px; cursor: pointer; touch-action: manipulation }
 .zeitwahl button[aria-pressed="true"] { background: var(--panel); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .25) }
 .verlauf-kopf { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px } .verlauf-kopf h1 { margin: 0 }
+.verlauf-zeitraum { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto }
+.zeitfrei { display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--grid) }
+.zeitfrei input[type=text], .zeitfrei select { font: inherit; color: var(--fg); background: none; border: 0; border-radius: 7px; min-height: 34px; padding: 4px 8px; width: auto }
+.zeitfrei option { color: var(--fg); background: var(--panel) }
+.zeitfrei input[type=text] { width: 5em; text-align: right; -webkit-user-select: text; user-select: text; -webkit-touch-callout: default }
+.zeitfrei.aktiv { background: var(--panel); font-weight: 600; box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, .25) }
+.zeitfrei input[aria-invalid="true"] { box-shadow: inset 0 0 0 2px var(--crit) }
+.zeit-hinweis { flex-basis: 100%; margin: 0; text-align: right } .zeit-hinweis:empty { display: none }
+/* Schmal wählt ein Ablesefeld die rechte Achse. Innen- und Außenabstand heben sich auf, die Höhe bleibt. */
+.ablese-feld.waehlbar { margin: -3px -2px; padding: 3px 2px; border-radius: 7px; cursor: pointer; touch-action: manipulation }
+.ablese-feld.gewaehlt { background: var(--grid); box-shadow: inset 0 0 0 1.5px var(--muted) }
+.ablese-feld.waehlbar:focus-visible { outline: 2px solid var(--akzent); outline-offset: 1px }
+.ablese.lang .ablese-uhr { font-size: 1.1rem }
+.grafik .achse-einheit { font-weight: 600 }
 .verlauf-laden { min-height: 420px; display: flex; align-items: center; justify-content: center }
 .verlauf-karte.laedt .grafik { opacity: .5 }
 @media (prefers-reduced-motion: no-preference) { .verlauf-karte .grafik { transition: opacity .15s } }
 @media (max-width: 720px) {
   .verlauf-karte { padding: 12px 10px }
   .zeitwahl { display: flex; width: 100% } .zeitwahl button { flex: 1; min-width: 0; min-height: 44px }
+  .verlauf-zeitraum { width: 100% }
+  .zeitfrei { display: flex; width: 100% }
+  .zeitfrei input[type=text], .zeitfrei select { font-size: 16px; min-height: 44px; min-width: 0; flex: 1 }
+  .zeit-hinweis { text-align: left }
   .legende { gap: 6px } .legende button { min-height: 44px; padding: 6px 12px }
   .ablese-felder { column-gap: 6px } .ablese-felder.vier { grid-template-columns: 1fr 1fr }
 }
