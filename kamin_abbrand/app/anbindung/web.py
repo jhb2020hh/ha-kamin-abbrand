@@ -48,7 +48,7 @@ MAX_STUNDEN = 720.0             # 30 Tage, länger wird nicht aufbewahrt
 MIN_STUNDEN = 0.25
 LANG_AB_STUNDEN = 12.0          # Darüber nacheinander lesen, sonst bremsen mehrere offene Seiten den Regler
 MAX_KWH = 1_000_000.0
-VERSION = "0.9.0"     # Wie version in config.yaml, ein Test prüft das.
+VERSION = "0.10.0"     # Wie version in config.yaml, ein Test prüft das.
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -192,7 +192,8 @@ class Webserver:
         return web.json_response(ansicht.wirtschaft_zeigen(self.app, menge))
 
     async def _wirtschaft_aendern(self, anfrage: web.Request) -> web.Response:
-        """Eine Änderung je Anfrage: einstellungen, eroeffnung, auflage (+1 oder −1) oder referenz_uebernehmen."""
+        """Eine Änderung je Anfrage: einstellungen, eroeffnung, auflage (+1 oder −1), referenz_uebernehmen, holz
+        oder wiegung_starten, wiegung_beenden, wiegung_abbrechen, wiegung_verwerfen."""
         inhalt = await anfrage.json()
         buch = self.app.buchfuehrung
         if not isinstance(inhalt, dict) or buch is None:
@@ -216,6 +217,25 @@ class Webserver:
             alt = dict(buch.einstellungen)
             buch.referenz_uebernehmen(profil)
             self.app.verlauf.aenderung(jetzt, "referenz", alt, buch.einstellungen)
+        elif aktion == "holz":
+            alt = {n: buch.holz[n] for n in ("art", "feuchte", "quelle")}
+            buch.holz_setzen(inhalt.get("werte"), jetzt, profil)
+            self.app.verlauf.aenderung(jetzt, "holz", alt, {n: buch.holz[n] for n in alt})
+        elif aktion == "wiegung_starten":
+            buch.wiegung_starten(jetzt, self.app.speicher.rollen.get("waermezaehler"))
+            self.app.verlauf.aenderung(jetzt, "wiegung_starten", "aus", "läuft")
+        elif aktion == "wiegung_beenden":
+            alt = buch.holz["wasseranteil"]
+            buch.wiegung_zaehler_pruefen(self.app.speicher.rollen.get("waermezaehler"))
+            buch.wiegung_beenden(inhalt.get("kg"), jetzt, profil)
+            self.app.verlauf.aenderung(jetzt, "wiegung_beenden", alt, buch.holz["letzte_wiegung"])
+        elif aktion == "wiegung_abbrechen":
+            buch.wiegung_abbrechen()
+            self.app.verlauf.aenderung(jetzt, "wiegung_abbrechen", "läuft", "abgebrochen")
+        elif aktion == "wiegung_verwerfen":
+            alt = buch.holz["wasseranteil"]
+            buch.wiegung_verwerfen(jetzt, profil)
+            self.app.verlauf.aenderung(jetzt, "wiegung_verwerfen", alt, None)
         else:
             raise EinstellungsFehler("Unbekannte Aktion.")
         return web.json_response({"ok": True})

@@ -425,23 +425,104 @@ function heuteKarte(d) {
   const n = d.heute_auflagen;
   return h("div", { klasse: "karte" }, h("h2", {}, "Auflagen heute"),
     h("div", { klasse: "zeile" },
-      h("div", {}, h("b", { stil: "font-size:1.6rem" }, String(n)), h("div", { klasse: "leise" }, d.kg_je_auflage ? `je ${zahl(d.kg_je_auflage, 1)} kg Holz` : "Holz je Auflage fehlt (unter Anlage), die Holzkosten bleiben leer")),
+      h("div", {}, h("b", { stil: "font-size:1.6rem" }, String(n)), h("div", { klasse: "leise" }, d.kg_je_auflage ? `je ${zahl(d.kg_je_auflage, 1)} kg Holz` : d.holz && d.holz.quelle === "waerme" ? "Holz je Auflage fehlt (unter Anlage)" : "Holz je Auflage fehlt (unter Anlage), die Holzkosten bleiben leer")),
       h("div", { klasse: "umschalter", role: "group", "aria-label": "Auflagen korrigieren" },
         h("button", { type: "button", disabled: n === 0, "aria-label": "Eine Auflage weniger", onclick: () => kostenSenden({ aktion: "auflage", delta: -1 }, "Auflage abgezogen.") }, "−"),
         h("button", { type: "button", "aria-label": "Eine Auflage mehr", onclick: () => kostenSenden({ aktion: "auflage", delta: 1 }, "Auflage nachgetragen.") }, "+"))),
     h("p", { klasse: "leise", stil: "margin-top:8px" }, "Die App zählt, wenn das Feuer vom Anheizen in den Abbrand geht. Hat sie eine verpasst oder doppelt gezählt, korrigierst du hier."));
 }
+// ---- Holzmenge ---------------------------------------------------------
+// Die Seite wird nach jeder Aktion neu gezeichnet. Ungespeicherte Eingaben und aufgeklappte Teile bleiben hier stehen.
+let holzEntwurf = {};        // nur die geänderten Felder von „Holz einstellen“
+let holzOffen = false, wiegenOffen = false, wiegenKg = "";
+const HEIZWERT_QUELLE = { holzart: "aus Holzart und Feuchte", anlage: "Angabe unter Anlage", vorgabe: "Vorgabe" };
+const GEWICHT_QUELLE = { anlage: "Angabe unter Anlage", holzart: "aus der Holzart", vorgabe: "Vorgabe" };
+const mitEinheit = (x, einheit, stellen = 0) => x === null || x === undefined ? "–" : `${zahl(x, stellen)} ${einheit}`;
+const tagText = (z) => new Date(typeof z === "number" ? z * 1000 : z).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+async function holzSenden(daten, text, danach) {
+  try { await api("api/wirtschaft", daten); if (danach) danach(); toast(text); kostenZeichnen(); } catch (f) { melden(f); }
+}
+function holzWerte(x) {
+  if (!x.zaehler) return h("p", { stil: "margin-top:8px" }, "Dafür ist ein Wärmemengenzähler nötig. Du weist ihn unter ", h("button", { klasse: "textknopf", onclick: () => gehe("eingaenge") }, "Ein-/Ausgänge"), " zu.");
+  const wert = (t, gross, zusatz) => h("div", {}, h("div", { klasse: "etikett" }, t), h("b", {}, gross), zusatz && h("div", { klasse: "leise" }, zusatz));
+  const z = x.tage30;
+  return [h("div", { klasse: "vorschlag" },
+      wert("Heute", mitEinheit(x.heute && x.heute.kg, "kg", 1)),
+      wert("30 Tage", mitEinheit(z && z.kg, "kg")),
+      wert("Gesamt", mitEinheit(x.gesamt && x.gesamt.kg, "kg"), x.gesamt && mitEinheit(x.gesamt.rm, "rm", 2)),
+      wert("Mittel je Auflage", mitEinheit(z && z.kg_je_auflage, "kg", 1), "30 Tage")),
+    z && z.kg_nach_auflagen > 0 && h("p", { klasse: "leise" }, `Zum Vergleich: Nach Auflagen gerechnet wären es in 30 Tagen ${zahl(z.kg_nach_auflagen)} kg.`)];
+}
+function holzSicherheit(x) {
+  const l = x.letzte_wiegung;
+  const stand = !x.gewogen ? "Die Menge ist grob, etwa ±25 %. Wiegen macht es genauer."
+    : l ? `Die Menge ist kalibriert am ${tagText(l.bis)}, mit ${zahl(l.kg, 1)} kg.` : "Die Menge ist durch Wiegen kalibriert.";
+  return h("p", { klasse: "leise", stil: "margin-top:8px" }, `${stand} Je Auflage gibt es keine Menge: Die Wärme läuft nach und vermischt sich mit der nächsten Auflage.`);
+}
+function holzEinstellen(x) {
+  const wert = (name) => name in holzEntwurf ? holzEntwurf[name] : x[name];
+  const art = klappliste(wert("art") ?? "", [["", "wie unter Anlage"], ...x.arten.map((a) => [a.schluessel, a.titel])], "Holzart", (w) => { holzEntwurf.art = w || null; });
+  const feuchte = h("input", { type: "number", min: 0, step: "any", inputmode: "decimal", value: wert("feuchte") ?? "", placeholder: String(x.feuchte_vorgabe), "aria-label": "Holzfeuchte in Prozent",
+    oninput: (e) => { holzEntwurf.feuchte = e.target.value === "" ? null : Number(e.target.value); } });
+  const quelle = klappliste(wert("quelle"), [["auflagen", "Auflagen × kg"], ["waerme", "gemessener Wärme"]], "Holzkosten aus", (w) => { holzEntwurf.quelle = w; });
+  quelle.options[1].disabled = !x.zaehler;
+  const rm = x.kg_je_rm_holzart;
+  const abweichend = rm !== null && rm !== undefined && zahl(rm) !== zahl(x.kg_je_rm);
+  return h("details", { klasse: "unterteil", open: holzOffen, ontoggle: (e) => { holzOffen = e.target.open; } }, h("summary", {}, "Holz einstellen"),
+    h("div", { klasse: "angaben" }, angabe("Holzart", art), angabe("Holzfeuchte (wie am Messgerät)", feuchte, h("span", { klasse: "leise" }, "%")), angabe("Holzkosten aus", quelle)),
+    x.zu_feucht && h("p", { klasse: "warnung" }, "Das Holz ist zu feucht: Über 25 % ist nach der 1. BImSchV nicht zulässig."),
+    h("p", { klasse: "leise", stil: "margin-top:8px" }, `Heizwert: ${zahl(x.heizwert, 1)} kWh/kg (${HEIZWERT_QUELLE[x.heizwert_quelle] || x.heizwert_quelle}).`),
+    h("p", { klasse: "leise" }, `Gewicht je Raummeter: ${zahl(x.kg_je_rm)} kg (${GEWICHT_QUELLE[x.kg_je_rm_quelle] || x.kg_je_rm_quelle}).` + (abweichend ? ` Für die Holzart wären es ${zahl(rm)} kg.` : "")),
+    h("p", { klasse: "leise", stil: "margin-top:8px" }, "Die Wahl der Kostengrundlage gilt ab heute, frühere Tage bleiben." + (x.zaehler ? "" : " „Gemessene Wärme“ braucht einen Wärmemengenzähler.")),
+    h("div", { klasse: "knopfzeile" }, h("button", { klasse: "haupt", onclick: () => holzSenden({ aktion: "holz", werte: { ...holzEntwurf } }, "Gespeichert.", () => { holzEntwurf = {}; }) }, "Speichern")));
+}
+function holzWiegen(x) {
+  const lauf = x.wiegung, l = x.letzte_wiegung;
+  // Ohne Zähler lässt sich nichts neu wiegen; laufende oder alte Kalibrierung bleibt bedienbar.
+  if (!x.zaehler && !lauf && !l && !x.gewogen) return null;
+  const abbrechen = () => confirm("Wiegung abbrechen? Die bisher gezählte Wärme und die Auflagen dieser Wiegung entfallen.")
+    && holzSenden({ aktion: "wiegung_abbrechen" }, "Wiegung abgebrochen.", () => { wiegenKg = ""; });
+  const knopfAbbrechen = h("button", { klasse: "neben", onclick: abbrechen }, "Abbrechen");
+  const beenden = () => {
+    const kg = Number(wiegenKg);
+    if (!(kg > 0)) return toast("Bitte das gewogene Holz in kg eintragen.");
+    holzSenden({ aktion: "wiegung_beenden", kg }, "Wiegung übernommen.", () => { wiegenKg = ""; });
+  };
+  const laeuft = lauf && [
+    h("p", { stil: "margin-top:12px" }, h("b", {}, "Wiegung läuft"), ` seit ${uhr(lauf.seit)}: ${zahl(lauf.kwh, 1)} kWh, ${zahl(lauf.auflagen)} Auflagen.`),
+    ...(lauf.ungueltig ? [h("p", { klasse: "warnung" }, lauf.ungueltig), h("div", { klasse: "knopfzeile" }, knopfAbbrechen)]
+      : [h("div", { klasse: "angaben" }, angabe("Gewogenes Holz", h("input", { type: "number", min: 0, step: "any", inputmode: "decimal", value: wiegenKg, "aria-label": "Gewogenes Holz in kg",
+            oninput: (e) => { wiegenKg = e.target.value; } }), h("span", { klasse: "leise" }, "kg"))),
+          h("div", { klasse: "knopfzeile" }, h("button", { klasse: "haupt", onclick: beenden }, "Beenden und übernehmen"), knopfAbbrechen)])];
+  return h("details", { klasse: "unterteil", open: Boolean(lauf) || wiegenOffen, ontoggle: (e) => { wiegenOffen = e.target.open; } }, h("summary", {}, "Durch Wiegen kalibrieren"),
+    h("ol", { klasse: "schritte" },
+      h("li", {}, "Bei kaltem Ofen die Wiegung starten."),
+      h("li", {}, "Jedes Holz vor dem Auflegen wiegen und zusammenzählen. Keine Briketts."),
+      h("li", {}, `Nach einigen Heiztagen bei kaltem Ofen die Summe eintragen und beenden. Mindestens ${zahl(x.wiegen_min_kg)} kg, besser 20 kg.`)),
+    laeuft || (x.zaehler && h("div", { klasse: "knopfzeile" }, h("button", { klasse: "neben", onclick: () => holzSenden({ aktion: "wiegung_starten" }, "Wiegung gestartet.", () => { wiegenKg = ""; }) }, "Wiegung starten"))),
+    (x.gewogen || l) && h("div", { klasse: "betrieb-frage" },
+      h("p", {}, h("b", {}, "Letzte Wiegung"), l ? ` vom ${tagText(l.bis)}: ${zahl(l.kg, 1)} kg, ${zahl(l.kwh, 1)} kWh.` : ""),
+      h("p", { klasse: "leise" }, `Im Wasser landen ${zahl(x.wasseranteil * 100)} % der Holzenergie, ${zahl(x.kwh_je_kg, 1)} kWh je kg.`),
+      h("button", { klasse: "textknopf", onclick: () => confirm("Kalibrierung löschen? Dann rechnet die App wieder mit dem Vorgabewert.")
+        && holzSenden({ aktion: "wiegung_verwerfen" }, "Kalibrierung gelöscht.") }, "Kalibrierung löschen")));
+}
+function holzmengeKarte(d) {
+  const x = d.holz;
+  return h("div", { klasse: "karte" },
+    h("div", { klasse: "zeile" }, h("h2", {}, "Holzmenge"), artChip("schaetzung")),
+    holzWerte(x), x.zaehler && holzSicherheit(x), holzEinstellen(x), holzWiegen(x));
+}
 function tageKarte(d) {
   if (d.tage.length === 0) return h("div", { klasse: "karte" }, h("h2", {}, "Tageswerte"), h("p", { klasse: "leise" }, "Noch keine Tage gebucht. Die Buchführung beginnt mit dem nächsten Takt der App."));
   const w = d.waehrung;
   const zeile = (t) => h("tr", {}, h("th", { scope: "row" }, new Date(t.tag).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }), t.vorlaeufig && h("span", { klasse: "chip" }, "heute")),
-    h("td", {}, zahl(t.auflagen), t.brikett_auflagen ? ` (${zahl(t.brikett_auflagen)} B)` : ""), h("td", {}, zahl(t.kaminwaerme_kwh, 0)), h("td", {}, zahl(t.holz_eur + (t.brikett_eur || 0), 2)),
+    h("td", {}, zahl(t.auflagen), t.brikett_auflagen ? ` (${zahl(t.brikett_auflagen)} B)` : ""), h("td", {}, zahl(t.kaminwaerme_kwh, 0)), h("td", {}, zahl(t.holz_kg_waerme, 1)), h("td", {}, zahl(t.holz_eur + (t.brikett_eur || 0), 2)),
     h("td", {}, t.einsparung_eur === null ? "–" : zahl(t.einsparung_eur, 2)), h("td", {}, t.art ? (t.art === "gemessen" ? "gemessen" : "geschätzt") : "–"));
   return h("div", { klasse: "karte" }, h("h2", {}, "Tageswerte"),
     h("div", { klasse: "matrix" }, h("table", { klasse: "kosten tage" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Tag"), h("th", {}, "Aufl."), h("th", {}, "kWh"), h("th", {}, `Brennst. ${w}`), h("th", {}, `Spart ${w}`), h("th", {}, "Art"))),
+      h("thead", {}, h("tr", {}, h("th", {}, "Tag"), h("th", {}, "Aufl."), h("th", {}, "kWh"), h("th", {}, "Holz kg"), h("th", {}, `Brennst. ${w}`), h("th", {}, `Spart ${w}`), h("th", {}, "Art"))),
       h("tbody", {}, d.tage.map(zeile)))),
-    h("p", { klasse: "leise", stil: "margin-top:8px" }, "Aufl. zählt alle Auflagen, „B“ davon die mit Briketts. kWh ist die Kaminwärme. Gemessen wird ein Tag erst nach Mitternacht, heute gilt die Schätzung. Das Geld wird zum Preis des Tages gebucht."));
+    h("p", { klasse: "leise", stil: "margin-top:8px" }, "Aufl. zählt alle Auflagen, „B“ davon die mit Briketts. kWh ist die Kaminwärme. „Holz kg“ ist aus der Wasserwärme geschätzt und fehlt, wenn der Zähler den Tag nicht ganz gesehen hat. Gemessen wird ein Tag erst nach Mitternacht, heute gilt die Schätzung. Das Geld wird zum Preis des Tages gebucht."));
 }
 function einstellungenKarte(d) {
   const e = d.einstellungen, w = d.waehrung, werte = Object.fromEntries(Object.entries(e).map(([n, x]) => [n, x.wert]));
@@ -469,7 +550,7 @@ function einstellungenKarte(d) {
 async function kostenZeichnen() {
   const d = await api(`api/wirtschaft?kwh=${encodeURIComponent(kostenMenge)}`);
   zeige(h("div", { klasse: "kopf" }, h("h1", {}, "Kosten"), h("p", { klasse: "leise" }, d.rechenhilfe)),
-    d.amortisation && amortisationKarte(d), d.amortisation && heuteKarte(d), vergleichKarte(d), d.amortisation && tageKarte(d), d.amortisation && einstellungenKarte(d));
+    d.amortisation && amortisationKarte(d), d.amortisation && heuteKarte(d), d.holz && holzmengeKarte(d), vergleichKarte(d), d.amortisation && tageKarte(d), d.amortisation && einstellungenKarte(d));
 }
 
 // ---- Anlage ------------------------------------------------------------

@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
-from anbindung.anlagenprofil import AMORTISATION, KOSTEN, fehlende_angaben
+from anbindung.anlagenprofil import AMORTISATION, HOLZ_ART, KOSTEN, fehlende_angaben, rolle_passt
 from anbindung.betrieb import offene_punkte
 from anbindung.buchfuehrung import EINSTELLUNGEN, SALDO, VORGABEN
 from anbindung.einstellungen import AUSGANG, HAND_DAUERN_MIN, ROLLEN
 from anbindung.verlauf import (aenderungen_lesen, proben_lesen, regler_proben,  # noqa: F401
                                regler_zeitraeume, verlauf_lesen)
-from kern import abbrand_dauer, lernen, wartung, wirtschaft
+from kern import abbrand_dauer, holz, lernen, wartung, wirtschaft
 from kern.wirtschaft import leistung_nach_kw
 from kern.typen import (ABBRAND, ABKUEHLEN, ANHEIZEN, ANHEIZFEHLER, AUSBRAND, BRIKETTS, GLUT, NEU, PARITAET,
                         SIGNAL_FRISCH, SIGNAL_STUMM, STANDBY, STOERUNG, TUER_OFFEN, WARTUNG)
@@ -178,23 +178,25 @@ def amortisation_zeigen(app: Any) -> Optional[dict]:
 def wirtschaft_zeigen(app: Any, menge_kwh: Optional[float] = None) -> dict:
     """Brennstoffvergleich für eine Menge Nutzwärme, dazu Amortisation und Tageswerte."""
     profil = app.speicher.anlagenprofil
-    v = wirtschaft.vergleich(profil, wirtschaft.VORGABE_MENGE_KWH if menge_kwh is None else menge_kwh)
+    buch = getattr(app, "buchfuehrung", None)
+    v = wirtschaft.vergleich(profil if buch is None else buch.wirksames_profil(profil),
+                             wirtschaft.VORGABE_MENGE_KWH if menge_kwh is None else menge_kwh)
     erg = {
         "waehrung": profil.waehrung,
         "rechenhilfe": RECHENHILFE_TEXT,
         "vergleich": v.als_dict(),
         "hinweise": [h for h in fehlende_angaben(profil, app.speicher.rollen) if h["bereich"] == KOSTEN],
     }
-    buch = getattr(app, "buchfuehrung", None)
     if buch is None:
         return erg
     zeilen = buch.zeilen(profil)
     heute = zeilen[-1] if zeilen and zeilen[-1]["tag"] == datetime.fromtimestamp(app._uhr()).date().isoformat() else None
     k = buch.konfiguration(profil)
     return erg | {
+        "holz": _holz_zeigen(app, buch, zeilen, k),
         "amortisation": buch.amortisation(profil),
         "amortisation_hinweise": [h for h in fehlende_angaben(profil, app.speicher.rollen) if h["bereich"] == "Amortisation"],
-        "tage": [_tag_zeigen(z) for z in zeilen[-TAGE_ANZEIGEN:]][::-1],
+        "tage": [_tag_zeigen(z, k) for z in zeilen[-TAGE_ANZEIGEN:]][::-1],
         "heute_auflagen": heute["auflagen"] if heute else 0,
         "kg_je_auflage": k.kg_je_auflage,
         "einstellungen": {n: {"wert": buch.einstellungen.get(n), "vorgabe": VORGABEN.get(n), "minimum": m, "maximum": x, "titel": t}
@@ -205,9 +207,45 @@ def wirtschaft_zeigen(app: Any, menge_kwh: Optional[float] = None) -> dict:
     }
 
 
-def _tag_zeigen(z: dict) -> dict:
+def _holz_zeigen(app: Any, buch: Any, zeilen: list[dict], k: wirtschaft.Konfiguration) -> dict:
+    """Angaben zum Holz und die aus der Wasserwärme geschätzten Mengen."""
+    profil, h = app.speicher.anlagenprofil, buch.holz
+    buch.wiegung_zaehler_pruefen(_rolle(app, "waermezaehler"))
+    jetzt = datetime.fromtimestamp(app._uhr()).date()
+    heute, ab = jetzt.isoformat(), (jetzt - timedelta(days=29)).isoformat()
+    art = h["art"]
+    gewicht = buch.wirksames_profil(profil).holz.kg_je_rm or HOLZ_ART.kg_je_rm
+    gewicht_holzart = holz.kg_je_rm(art, h["feuchte"]) if art else None
+    wiegung = h["wiegung"]
+    return {
+        "art": art, "arten": [{"schluessel": s, "titel": a.titel} for s, a in holz.ARTEN.items()],
+        "feuchte": h["feuchte"], "feuchte_vorgabe": holz.FEUCHTE_VORGABE,
+        "zu_feucht": h["feuchte"] is not None and h["feuchte"] > holz.FEUCHTE_MAX_ERLAUBT,
+        "heizwert": k.holz_heizwert,
+        "heizwert_quelle": "holzart" if art else "anlage" if profil.holz.heizwert is not None else "vorgabe",
+        "kg_je_rm": gewicht,
+        "kg_je_rm_quelle": ("anlage" if profil.holz.kg_je_rm is not None
+                            else "holzart" if gewicht_holzart is not None else "vorgabe"),
+        "kg_je_rm_holzart": gewicht_holzart,
+        "quelle": h["quelle"],
+        "zaehler": bool(_rolle(app, "waermezaehler")) and rolle_passt("waermezaehler", profil),
+        "wasseranteil": k.wasseranteil,
+        "wasseranteil_vorgabe": holz.wasseranteil_vorgabe(k.holz_nutzungsgrad, k.raum_wasser),
+        "gewogen": h["wasseranteil"] is not None,
+        "kwh_je_kg": k.holz_heizwert * k.wasseranteil,      # im Wasser ankommend
+        "heute": wirtschaft.holz_summe([z for z in zeilen if z["tag"] == heute], k, gewicht),
+        "tage30": wirtschaft.holz_summe([z for z in zeilen if ab <= z["tag"] <= heute], k, gewicht),
+        "gesamt": wirtschaft.holz_summe(zeilen, k, gewicht),
+        "wiegung": None if wiegung is None else {n: wiegung[n] for n in ("seit", "kwh", "auflagen", "ungueltig")},
+        "letzte_wiegung": h["letzte_wiegung"],
+        "wiegen_min_kg": holz.WIEGEN_MIN_KG, "wiegen_min_kwh": holz.WIEGEN_MIN_KWH,
+    }
+
+
+def _tag_zeigen(z: dict, k: wirtschaft.Konfiguration) -> dict:
     t = wirtschaft.mittel_t_aussen(z)
-    return {"tag": z["tag"], "auflagen": z["auflagen"], "holz_kg": z["holz_kg"], "holz_eur": z["holz_eur"],
+    return {"tag": z["tag"], "auflagen": z["auflagen"], "holz_kg": z["holz_kg"], "holz_eur": wirtschaft.holz_eur_wirksam(z),
+            "holz_kg_waerme": wirtschaft.holz_kg_waerme(z, k),
             "brikett_auflagen": z.get("brikett_auflagen", 0), "brikett_kg": z.get("brikett_kg", 0.0),
             "brikett_eur": z.get("brikett_eur", 0.0),
             "kaminwaerme_kwh": z.get("kaminwaerme_kwh", 0.0), "waerme_art": z.get("waerme_art"),

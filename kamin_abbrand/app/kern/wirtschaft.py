@@ -11,11 +11,13 @@ from typing import Optional
 
 from anbindung.anlagenprofil import (HOLZ_ART, Anlagenprofil, Erzeuger, Holz, anteile, art_von, kwh_je_einheit,
                                      preis_je_kwh, wirksamer_nutzungsgrad)
+from kern import holz as holzrechnung
 
 HOLZ = "holz"
 BRIKETT_KG_JE_AUFLAGE = 2.12    # kg
 BRIKETT_HEIZWERT = 5.3          # kWh/kg (19 MJ/kg)
 VORGABE_MENGE_KWH = 1000.0
+VORGABE_RAUM_WASSER = 0.7
 
 
 @dataclass(frozen=True)
@@ -132,7 +134,6 @@ def leistung_nach_kw(wert: Optional[float], einheit: object) -> Optional[float]:
 
 # ---- Nutzwärme und Referenz ---------------------------------------------------
 
-VORGABE_RAUM_WASSER = 0.7
 VORGABE_AUFSTELLRAUM = 0.4
 KAMINTAG_KWH = 1.0
 ABDECKUNG_VOLLER_TAG_S = 20 * 3600.0
@@ -228,9 +229,12 @@ class Konfiguration:
     brikett_kg_je_auflage: float = BRIKETT_KG_JE_AUFLAGE
     brikett_heizwert: float = BRIKETT_HEIZWERT
     brikett_eur_je_kg: Optional[float] = None
+    holz_quelle: str = "auflagen"           # woraus die Holzkosten gebucht werden: „auflagen“ oder „waerme“
+    wasseranteil: float = holzrechnung.wasseranteil_vorgabe(HOLZ_ART.nutzungsgrad, VORGABE_RAUM_WASSER)
 
 
-def konfiguration_aus(profil: Anlagenprofil, einstellungen: dict) -> Konfiguration:
+def konfiguration_aus(profil: Anlagenprofil, einstellungen: dict, holz_quelle: str = "auflagen",
+                      wasseranteil: Optional[float] = None) -> Konfiguration:
     """Setzt Profil und eigene Einstellungen zusammen. Fehlende Preise bleiben None."""
     holz = profil.holz
     heizwert = kwh_je_einheit(holz, "kg")
@@ -243,12 +247,15 @@ def konfiguration_aus(profil: Anlagenprofil, einstellungen: dict) -> Konfigurati
         je_nutz, _ = erzeuger_kosten_je_kwh(erzeuger)
         liste.append(Anteil(bruch, je_nutz, preis_je_kwh(erzeuger),
                             None if art_von(erzeuger).kostenlos else wirksamer_nutzungsgrad(erzeuger)))
+    raum_wasser = einstellungen.get("raum_wasser_verhaeltnis", VORGABE_RAUM_WASSER)
     return Konfiguration(
+        holz_quelle=holz_quelle,
+        wasseranteil=wasseranteil or holzrechnung.wasseranteil_vorgabe(holz_nutzungsgrad(holz), raum_wasser),
         kg_je_auflage=holz.kg_je_auflage if _positiv(holz.kg_je_auflage) else None,
         holz_heizwert=heizwert or HOLZ_ART.heizwert,
         holz_nutzungsgrad=holz_nutzungsgrad(holz),
         holz_eur_je_kg=None if holz_end is None or heizwert is None else holz_end * heizwert,
-        raum_wasser=einstellungen.get("raum_wasser_verhaeltnis", VORGABE_RAUM_WASSER),
+        raum_wasser=raum_wasser,
         aufstellraum=einstellungen.get("aufstellraum_anteil", VORGABE_AUFSTELLRAUM),
         anteile=tuple(liste),
         referenz_a=einstellungen.get("referenz_a"), referenz_b=einstellungen.get("referenz_b"),
@@ -275,18 +282,49 @@ def kaminwaerme(zeile: dict, k: Konfiguration) -> tuple[float, str]:
     return float(zeile.get("waerme_holz_kwh") or 0.0), "modell"
 
 
+def holz_kg_waerme(zeile: dict, k: Konfiguration) -> Optional[float]:
+    """Aus der Wasserwärme geschätzte Holzmenge des Tages. None, wenn der Zähler den Tag nicht ganz gesehen hat."""
+    qw = zeile.get("waerme_zaehler_kwh")
+    if qw is None or not zaehler_vollstaendig(zeile):
+        return None
+    return holzrechnung.holz_kg(qw, zeile.get("brikett_kg") or 0.0, k.brikett_heizwert, k.holz_heizwert, k.wasseranteil)
+
+
+def holz_eur_wirksam(zeile: dict) -> float:
+    """Der gebuchte Holzbetrag: aus der Wärme, wenn so bewertet, sonst aus den Auflagen."""
+    eur = zeile.get("holz_eur_kosten")
+    return (zeile.get("holz_eur") or 0.0) if eur is None else eur
+
+
+def holz_summe(zeilen: list[dict], k: Konfiguration, kg_je_rm: float) -> Optional[dict]:
+    """Geschätzte Menge über die Tage, die der Zähler ganz gesehen hat. None ohne einen solchen Tag."""
+    tage = [(z, kg) for z in zeilen if (kg := holz_kg_waerme(z, k)) is not None]
+    if not tage:
+        return None
+    kg = sum(menge for _, menge in tage)
+    auflagen = sum(max(z.get("auflagen", 0) - z.get("brikett_auflagen", 0), 0) for z, _ in tage)
+    return {"kg": kg, "rm": kg / kg_je_rm if kg_je_rm > 0 else None, "tage": len(tage), "auflagen": auflagen,
+            "kg_je_auflage": kg / auflagen if auflagen else None,
+            "kg_nach_auflagen": sum(z.get("holz_kg") or 0.0 for z, _ in tage),
+            "kwh": sum(z["waerme_zaehler_kwh"] for z, _ in tage)}
+
+
 def mittel_t_aussen(zeile: dict) -> Optional[float]:
     return zeile["t_summe"] / zeile["t_s"] if zeile.get("t_s") else None
 
 
 def tag_auswerten(zeile: dict, k: Konfiguration, endgueltig: bool) -> dict:
-    """Abgeleitete Werte eines Tages: kaminwaerme_kwh, einsparung_kwh, einsparung_eur, art.
+    """Abgeleitete Werte eines Tages: kaminwaerme_kwh, einsparung_kwh, einsparung_eur, art und die Holzkosten.
+
+    holz_kg_kosten und holz_eur_kosten gibt es nur bei Buchung aus der Wärme, sonst None (Auflagenrechnung).
 
     Gemessen wird die Einsparung erst am fertigen Tag: Referenz minus Verbrauch der bisherigen Heizung.
     Heute gilt vorläufig das Modell. An Tagen ohne Feuer (Kaminwärme unter 1 kWh) gibt es keine Einsparung.
     """
     q, waerme_art = kaminwaerme(zeile, k)
     ergebnis: dict = {"kaminwaerme_kwh": q, "waerme_art": waerme_art, "einsparung_kwh": 0.0, "einsparung_eur": 0.0, "art": None}
+    kg = holz_kg_waerme(zeile, k) if k.holz_quelle == "waerme" else None
+    ergebnis |= {"holz_kg_kosten": kg, "holz_eur_kosten": None if kg is None else kg * (k.holz_eur_je_kg or 0.0)}
     if q < KAMINTAG_KWH:
         return ergebnis
     t = mittel_t_aussen(zeile)
@@ -320,7 +358,7 @@ def amortisation(zeilen: list[dict], saldo: dict, investition: Optional[float], 
     """
     einsparung = (saldo.get("einsparung_eur") or 0.0) + sum(z.get("einsparung_eur") or 0.0 for z in zeilen)
     holz = ((saldo.get("holz_eur") or 0.0)
-            + sum((z.get("holz_eur") or 0.0) + (z.get("brikett_eur") or 0.0) for z in zeilen))
+            + sum(holz_eur_wirksam(z) + (z.get("brikett_eur") or 0.0) for z in zeilen))
     laufend = sum(z.get("laufend_eur") or 0.0 for z in zeilen)
     waerme = (saldo.get("kaminwaerme_kwh") or 0.0) + sum(z.get("kaminwaerme_kwh") or 0.0 for z in zeilen)
     netto = einsparung - holz - laufend

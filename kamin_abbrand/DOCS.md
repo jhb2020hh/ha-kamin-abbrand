@@ -275,6 +275,28 @@ Die Seite **Kosten** vergleicht Holz mit deinen Wärmeerzeugern je kWh Nutzwärm
 - Die Referenz (Verbrauch über Außentemperatur) kannst du eintragen oder nach mindestens 14 Tagen ohne Feuer vorschlagen lassen.
 - Ein Urteil zur Amortisation gibt es erst ab 50 kWh Kaminwärme. Der Tagespreis wird fest gebucht, spätere Preisänderungen ändern die Vergangenheit nicht.
 
+### Holzmenge aus der Wärme
+
+Ohne Waage schätzt die App die aufgelegte Holzmenge aus der Wasserwärme. Je Tag gilt: Holzmenge = Wasserwärme ÷ (Heizwert × Wasseranteil). Die Wasserwärme ist um die Briketts bereinigt. Beispiel: 20 kWh Wasserwärme, Buche bei 18 % Feuchte mit 4,13 kWh/kg, davon 47 % im Wasser: 20 / (4,13 × 0,47) = 10,3 kg.
+
+Der Heizwert kommt aus Holzart und Feuchte (LWF-Merkblatt 12, 2024), der Wassergehalt aus der Feuchte.
+
+- **Holzart:** Sie ändert den Heizwert je kg kaum (Laub 5,0, Nadel 5,2 kWh/kg trocken). Ihr Gewicht zählt beim Raummeter und beim Schüttraummeter, solange unter Anlage keines eingetragen ist. Eine gewählte Holzart gilt auch im Brennstoffvergleich und für künftige Auflagen.
+- **Feuchte:** Sie ändert den Heizwert deutlich, etwa 4,4 kWh/kg bei 12 % und 3,7 bei 30 %. Trockeneres Holz gibt je kg mehr Wärme, dieselbe Wärme entspricht also weniger kg.
+
+Es gibt keine Menge je Auflage. Die Wärme läuft nach, dicht folgende Auflagen überlappen sich. Angezeigt werden deshalb nur Tage und Zeiträume und daraus das Mittel je Auflage.
+
+Genauigkeit: Ohne Wiegung grob ±25 %. Die größte Unsicherheit ist der Anteil der Holzenergie, der im Wasser landet. Den legt nur eine Wiegung fest.
+
+So wiegst du:
+
+1. Starte die Wiegung bei kaltem Ofen: Kosten → Holzmenge → „Durch Wiegen kalibrieren“.
+2. Lege über einige Heiztage nur das gewogene Holz auf, mindestens 5 kg und 8 kWh Wasserwärme, besser 20 kg.
+3. Trage bei wieder kaltem Ofen die Summe der Kilogramm ein und beende die Wiegung. Die App rechnet den Wasseranteil daraus und behält ihn.
+4. Briketts, ein Zählersprung oder eine Lücke über Mitternacht machen die Wiegung ungültig. Dann kannst du nur abbrechen. Ein Anteil außerhalb 20 bis 80 % wird abgelehnt. Ist der Zähler gerade nicht lesbar, lässt sich die Wiegung weder starten noch beenden.
+
+Unter Kosten wählst du die Kostengrundlage: Auflagen × kg (Vorgabe) oder die Wärme. Die Wahl gilt ab heute und für künftige Tage, abgeschlossene Tage behalten ihre Kosten. Ohne vollständigen Zählertag gelten immer die Auflagen.
+
 ## Wasserseite
 
 Nur bei wassergeführten Öfen. Die App warnt bei zu kaltem Rücklauf, zu hohem Vorlauf, zu heißem Wärmetauscher, stehender Pumpe bei heißem Wasser und vollem Puffer. Jede Prüfung läuft nur, wenn ihr Fühler zugewiesen ist, die Grenzen stellst du unter Parameter ein. **Die App schaltet auf der Wasserseite nichts und ersetzt keine thermische Ablaufsicherung.**

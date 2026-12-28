@@ -110,6 +110,7 @@ input[type=range] { width: 100%; accent-color: var(--akzent) }
 .textknopf { background: none; border: 0; padding: 0; color: var(--akzent); font: inherit; font-size: .84rem; cursor: pointer; text-decoration: underline }
 details > summary { cursor: pointer; font-weight: 600; font-size: 1.02rem }
 details[open] > summary { margin-bottom: 8px }
+details.unterteil { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line) }
 .schieber { padding: 12px 0; border-top: 1px solid var(--line) }
 .schieber:first-of-type { border-top: 0 }
 .schieber .zeile b { font-variant-numeric: tabular-nums }

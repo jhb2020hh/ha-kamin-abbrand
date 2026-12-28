@@ -11,20 +11,21 @@ Die Rechnung steht in kern/wirtschaft.py. Hier wird gezählt und gespeichert:
 - Der Wärmezähler gilt für einen Tag nur als Messung, wenn er ihn ganz gesehen hat. Fehlt ein Stück
   (`waerme_luecke`) oder war er zu lange nicht lesbar (`waerme_s`), wird die Wärme aus dem Holz geschätzt.
 - Geld wird zum Preis des Tages gebucht. Spätere Preisänderungen berühren abgeschlossene Tage nie.
+- Unter „holz“ stehen Holzart, Feuchte, Grundlage der Holzkosten und die Kalibrierung durch Wiegen.
 """
 from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
-from datetime import date, datetime
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from anbindung.anlagenprofil import Anlagenprofil
+from anbindung.anlagenprofil import HOLZ_ART, Anlagenprofil
 from anbindung.eingaenge import als_zahl
 from anbindung.einstellungen import EinstellungsFehler, atomar_schreiben
-from kern import wirtschaft
+from kern import holz, wirtschaft
 from kern.typen import BRIKETTS, HOLZ
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ log = logging.getLogger(__name__)
 SPEICHER_INTERVALL_S = 300.0
 MAX_TAKT_S = 120.0          # Längere Abstände zählen nicht als erfasste Zeit
 MAX_LUECKE_S = 3600.0       # Über Mitternacht hinweg beginnt ein Zähler danach neu
+WIEGEN_STAND_MAX_S = 300.0  # Älter darf der letzte Zählerstand beim Starten und Beenden einer Wiegung nicht sein
 VERSION = 1
 
 # name: (minimum, maximum, Titel). Leer lassen ist erlaubt und heißt „nicht angegeben“.
@@ -57,6 +59,9 @@ SALDO: dict[str, tuple[float, float, str]] = {
     "einsparung_kwh": (0.0, 10_000_000.0, "Eingesparte Energie"),
     "auflagen": (0.0, 1_000_000.0, "Auflagen"),
 }
+HOLZ_QUELLEN = ("auflagen", "waerme")
+HOLZ_FELDER = ("art", "feuchte", "quelle")
+_KEINE_WIEGUNG = "Es läuft keine Wiegung."
 
 
 @dataclass
@@ -65,6 +70,7 @@ class Messung:
     waerme_kwh: Optional[float] = None
     energie_kwh: dict[str, Optional[float]] = field(default_factory=dict)
     t_aussen: Optional[float] = None
+    waerme_quelle: Optional[str] = None     # Entität des Wärmezählers, ein Wechsel beginnt einen neuen Bezug
 
 
 def _zahl(roh: Any, minimum: float, maximum: float, titel: str) -> Optional[float]:
@@ -76,6 +82,50 @@ def _zahl(roh: Any, minimum: float, maximum: float, titel: str) -> Optional[floa
     if not minimum <= zahl <= maximum:
         raise EinstellungsFehler(f"{titel}: Erlaubt sind {minimum:g} bis {maximum:g}.")
     return zahl
+
+
+def _geladen(roh: Any, minimum: float = 0.0, maximum: float = float("inf")) -> Optional[float]:
+    """Gespeicherte Zahl im Bereich, sonst None."""
+    if isinstance(roh, (bool, str)):
+        return None
+    try:
+        zahl = als_zahl(roh)
+    except OverflowError:
+        return None
+    return zahl if zahl is not None and minimum <= zahl <= maximum else None
+
+
+def _wiegung_laden(roh: Any) -> Optional[dict]:
+    if not isinstance(roh, dict):
+        return None
+    seit, kwh, auflagen = _geladen(roh.get("seit")), _geladen(roh.get("kwh")), _geladen(roh.get("auflagen"))
+    if seit is None or kwh is None:
+        return None
+    grund, zaehler = roh.get("ungueltig"), roh.get("zaehler")
+    return {"seit": seit, "kwh": kwh, "auflagen": int(auflagen or 0),
+            "ungueltig": grund if isinstance(grund, str) and grund else None,
+            "zaehler": zaehler if isinstance(zaehler, str) else None}
+
+
+def _letzte_laden(roh: Any) -> Optional[dict]:
+    if not isinstance(roh, dict):
+        return None
+    werte = {n: _geladen(roh.get(n)) for n in ("seit", "bis", "kwh", "kg", "auflagen", "wasseranteil")}
+    if None in werte.values():
+        return None
+    return werte | {"auflagen": int(werte["auflagen"])}
+
+
+def _holz_laden(roh: Any) -> dict:
+    """Jeder Wert einzeln: Was fehlt oder kaputt ist, wird zur Vorgabe."""
+    roh = roh if isinstance(roh, dict) else {}
+    art, quelle = roh.get("art"), roh.get("quelle")
+    return {"art": art if isinstance(art, str) and art in holz.ARTEN else None,
+            "feuchte": _geladen(roh.get("feuchte"), 0.0, 100.0),
+            "quelle": quelle if quelle in HOLZ_QUELLEN else "auflagen",
+            "wasseranteil": _geladen(roh.get("wasseranteil"), holz.ANTEIL_MIN, holz.ANTEIL_MAX),
+            "wiegung": _wiegung_laden(roh.get("wiegung")),
+            "letzte_wiegung": _letzte_laden(roh.get("letzte_wiegung"))}
 
 
 def _neue_zeile() -> dict:
@@ -94,6 +144,7 @@ class Buchfuehrung:
         self.tage: dict[str, dict] = {}
         self.zaehler: dict[str, dict] = {}
         self.letzte_zeit: Optional[float] = None
+        self.holz: dict = _holz_laden(None)
         self._gespeichert = 0.0
         self._laden()
 
@@ -123,11 +174,19 @@ class Buchfuehrung:
         self.zaehler = {k: v for k, v in (daten.get("zaehler") or {}).items()
                         if isinstance(v, dict) and als_zahl(v.get("stand")) is not None and als_zahl(v.get("zeit")) is not None}
         self.letzte_zeit = als_zahl(daten.get("letzte_zeit"))
+        self.holz = _holz_laden(daten.get("holz"))
         for zeile in self.tage.values():
             # Zeilen von vor 0.4.2 kennen die Abdeckung nicht. Sie gelten wie bisher als ganz erfasst.
             zeile.setdefault("waerme_s", zeile.get("s", 0.0) if zeile.get("waerme_zaehler_kwh") is not None else 0.0)
             for name, vorgabe in _neue_zeile().items():
                 zeile.setdefault(name, vorgabe)
+                if isinstance(vorgabe, bool) or (vorgabe is None and zeile[name] is None):
+                    continue
+                if _geladen(zeile[name], float("-inf")) is None:
+                    zeile[name] = vorgabe       # Ein kaputter Wert darf die Auswertung nicht aufhalten
+            for name in ("holz_kg_kosten", "holz_eur_kosten"):
+                if name in zeile:
+                    zeile[name] = _geladen(zeile[name])
 
     def sichern(self, erzwingen: bool = False) -> None:
         jetzt = self._uhr()
@@ -136,7 +195,8 @@ class Buchfuehrung:
         self._gespeichert = jetzt
         try:
             atomar_schreiben(self.pfad, {"version": VERSION, "einstellungen": self.einstellungen, "saldo": self.saldo,
-                                         "tage": self.tage, "zaehler": self.zaehler, "letzte_zeit": self.letzte_zeit})
+                                         "tage": self.tage, "zaehler": self.zaehler, "letzte_zeit": self.letzte_zeit,
+                                         "holz": self.holz})
         except OSError as fehler:
             log.error("Buchführung nicht gespeichert: %r", fehler)
 
@@ -175,8 +235,114 @@ class Buchfuehrung:
         self.saldo = neu
         self.sichern(True)
 
+    def wirksames_profil(self, profil: Anlagenprofil) -> Anlagenprofil:
+        """Bei gewählter Holzart gilt ihr Heizwert, das Gewicht je rm nur ohne Angabe unter Anlage.
+        Das gespeicherte Profil bleibt unberührt."""
+        art, feuchte = self.holz["art"], self.holz["feuchte"]
+        if art is None:
+            return profil
+        ersatz = {"heizwert": holz.heizwert(art, feuchte)}
+        if (gewicht := holz.kg_je_rm(art, feuchte)) is not None:
+            if profil.holz.kg_je_rm is None:
+                ersatz["kg_je_rm"] = gewicht
+            if profil.holz.kg_je_srm is None:       # geschüttet im selben Verhältnis wie bei den Vorgaben
+                ersatz["kg_je_srm"] = gewicht * HOLZ_ART.kg_je_srm / HOLZ_ART.kg_je_rm
+        return replace(profil, holz=replace(profil.holz, **ersatz))
+
     def konfiguration(self, profil: Anlagenprofil) -> wirtschaft.Konfiguration:
-        return wirtschaft.konfiguration_aus(profil, {n: self.wert(n) for n in EINSTELLUNGEN})
+        return wirtschaft.konfiguration_aus(self.wirksames_profil(profil), {n: self.wert(n) for n in EINSTELLUNGEN},
+                                            self.holz["quelle"], self.holz["wasseranteil"])
+
+    # ---- Holz und Wiegung ----------------------------------------------------
+
+    def _holz_aendern(self, jetzt: float, profil: Anlagenprofil, neu: dict) -> None:
+        """Erst alte Tage mit dem bisherigen Stand abschließen, dann ändern: Die Änderung gilt ab heute."""
+        tag = _tag(jetzt)
+        self._abschliessen(self.konfiguration(profil), tag)
+        self.holz = self.holz | neu
+        self._vorlaeufig(tag, self.konfiguration(profil))
+        self.sichern(True)
+
+    def holz_setzen(self, roh: Any, jetzt: float, profil: Anlagenprofil) -> None:
+        """Holzart, Feuchte und Grundlage der Kosten. Fehlende Felder bleiben, leer nimmt zurück. Alles oder nichts."""
+        if not isinstance(roh, dict):
+            raise EinstellungsFehler("Die Angaben zum Holz sind ungültig.")
+        unbekannt = set(roh) - set(HOLZ_FELDER)
+        if unbekannt:
+            raise EinstellungsFehler(f"Unbekannte Angabe: {sorted(unbekannt)[0]}")
+        neu = {}
+        if "art" in roh:
+            art = None if roh["art"] in (None, "") else roh["art"]
+            if art is not None and not (isinstance(art, str) and art in holz.ARTEN):
+                raise EinstellungsFehler("Diese Holzart gibt es nicht.")
+            neu["art"] = art
+        if "feuchte" in roh:
+            neu["feuchte"] = _zahl(roh["feuchte"], 0.0, 100.0, "Holzfeuchte")
+        if "quelle" in roh:
+            if roh["quelle"] not in HOLZ_QUELLEN:
+                raise EinstellungsFehler("Die Holzkosten kommen aus den Auflagen oder aus der Wärme.")
+            neu["quelle"] = roh["quelle"]
+        self._holz_aendern(jetzt, profil, neu)
+
+    def wiegung_starten(self, jetzt: float, zaehler: Optional[str] = None) -> None:
+        if self.holz["wiegung"] is not None:
+            raise EinstellungsFehler("Es läuft schon eine Wiegung.")
+        if "waerme" not in self.zaehler:
+            raise EinstellungsFehler("Der Wärmemengenzähler hat noch keinen gültigen Stand geliefert.")
+        self._stand_frisch(jetzt)
+        self.holz["wiegung"] = {"seit": jetzt, "kwh": 0.0, "auflagen": 0, "ungueltig": None, "zaehler": zaehler}
+        self.sichern(True)
+
+    def _stand_frisch(self, jetzt: float) -> None:
+        """Mit einem alten Stand fehlte der Wiegung Wärme oder sie bekäme fremde dazu."""
+        z = self.zaehler.get("waerme")
+        if z is None or jetzt - z["zeit"] > WIEGEN_STAND_MAX_S:
+            raise EinstellungsFehler("Der Wärmemengenzähler ist gerade nicht lesbar. Bitte später noch einmal versuchen.")
+
+    def wiegung_zaehler_pruefen(self, zaehler: Optional[str]) -> None:
+        """Ein neu zugewiesener Zähler macht die laufende Wiegung ungültig."""
+        w = self.holz["wiegung"]
+        if w is not None and w.get("zaehler") != zaehler:
+            self._wiegung_ungueltig("Der Wärmezähler wurde neu zugewiesen.")
+
+    def _wiegung_ungueltig(self, grund: str) -> None:
+        w = self.holz["wiegung"]
+        if w is not None and w["ungueltig"] is None:
+            w["ungueltig"] = grund
+            self.sichern(True)
+
+    def wiegung_beenden(self, roh_kg: Any, jetzt: float, profil: Anlagenprofil) -> None:
+        """Legt den Wasseranteil fest. Bei Ablehnung läuft die Wiegung weiter und der alte Wert bleibt."""
+        w = self.holz["wiegung"]
+        if w is None:
+            raise EinstellungsFehler(_KEINE_WIEGUNG)
+        if w["ungueltig"]:
+            raise EinstellungsFehler(f"{w['ungueltig']} Die Wiegung lässt sich nur abbrechen.")
+        kg = _zahl(roh_kg, holz.WIEGEN_MIN_KG, holz.WIEGEN_MAX_KG, "Gewogenes Holz in kg")
+        if kg is None:
+            raise EinstellungsFehler("Bitte das gewogene Holz in kg eingeben.")
+        self._stand_frisch(jetzt)
+        if w["kwh"] < holz.WIEGEN_MIN_KWH:
+            bisher = f"{w['kwh']:.1f}".replace(".", ",")
+            raise EinstellungsFehler(f"Bisher kamen erst {bisher} kWh im Wasser an, nötig sind {holz.WIEGEN_MIN_KWH:g} kWh.")
+        anteil = holz.wiegung_anteil(w["kwh"], kg, self.konfiguration(profil).holz_heizwert)
+        if anteil is None or not holz.ANTEIL_MIN <= anteil <= holz.ANTEIL_MAX:
+            raise EinstellungsFehler(
+                f"Danach kämen {(anteil or 0.0) * 100:.0f} % der Holzenergie im Wasser an, möglich sind "
+                f"{holz.ANTEIL_MIN * 100:.0f} bis {holz.ANTEIL_MAX * 100:.0f} %. Bitte das Gewicht prüfen.")
+        letzte = {"seit": w["seit"], "bis": jetzt, "kwh": w["kwh"], "kg": kg, "auflagen": w["auflagen"],
+                  "wasseranteil": anteil}
+        self._holz_aendern(jetzt, profil, {"wasseranteil": anteil, "wiegung": None, "letzte_wiegung": letzte})
+
+    def wiegung_abbrechen(self) -> None:
+        if self.holz["wiegung"] is None:
+            raise EinstellungsFehler(_KEINE_WIEGUNG)
+        self.holz["wiegung"] = None
+        self.sichern(True)
+
+    def wiegung_verwerfen(self, jetzt: float, profil: Anlagenprofil) -> None:
+        """Kalibrierung löschen, es gilt wieder die Vorgabe."""
+        self._holz_aendern(jetzt, profil, {"wasseranteil": None, "letzte_wiegung": None})
 
     # ---- Tage -------------------------------------------------------------
 
@@ -191,6 +357,9 @@ class Buchfuehrung:
         """Jeder Tag vor heute wird einmal endgültig bewertet und danach nie mehr angefasst."""
         for tag, zeile in self.tage.items():
             if tag < heute and not zeile.get("final"):
+                z = self.zaehler.get("waerme")
+                if z is not None and _tag(z["zeit"]) == tag and _tagesende(tag) - z["zeit"] > MAX_LUECKE_S:
+                    zeile["waerme_luecke"] = True   # Der Zähler fehlt seit dem Abend: Dem Tag fehlt sein Ende
                 zeile |= wirtschaft.tag_auswerten(zeile, k, True)
                 zeile["final"] = True
 
@@ -207,9 +376,16 @@ class Buchfuehrung:
         k = self.konfiguration(profil)
         tag = _tag(jetzt)
         zeile = self._zeile(tag, k)
+        w = self.holz["wiegung"]
         if delta > 0:
             self._buchen_auflage(zeile, k, brennstoff)
+            if w is not None:
+                w["auflagen"] += 1
+                if brennstoff == BRIKETTS:
+                    self._wiegung_ungueltig("Während der Wiegung wurden Briketts aufgelegt.")
         elif zeile["auflagen"] > 0:
+            if w is not None:
+                w["auflagen"] = max(w["auflagen"] - 1, 0)
             n = zeile["auflagen"]
             rest = (n - 1) / n      # Anteilig zurücknehmen: Auch eine geänderte kg-Angabe bleibt stimmig
             zeile["auflagen"] = n - 1
@@ -236,6 +412,8 @@ class Buchfuehrung:
         von = HOLZ if nach == BRIKETTS else BRIKETTS
         self._buchen_auflage(zeile, k, von, -1)
         self._buchen_auflage(zeile, k, nach)
+        if nach == BRIKETTS:
+            self._wiegung_ungueltig("Während der Wiegung wurde eine Auflage auf Briketts umgebucht.")
         self._vorlaeufig(tag, k)
         self.sichern(True)
         return True
@@ -268,7 +446,12 @@ class Buchfuehrung:
         k = self.konfiguration(profil)
         tag = _tag(jetzt)
         vorher = self.zaehler.get("waerme")
+        if vorher is not None and messung.waerme_quelle and vorher.get("quelle") not in (None, messung.waerme_quelle):
+            del self.zaehler["waerme"]      # Ein anderer Zähler: Sein Stand ist kein Zuwachs
+            vorher = None
         delta, luecke = self._delta("waerme", messung.waerme_kwh, jetzt)
+        if messung.waerme_kwh is not None and messung.waerme_quelle:
+            self.zaehler["waerme"]["quelle"] = messung.waerme_quelle
         if luecke and vorher is not None and (alt := self.tage.get(_tag(vorher["zeit"]))) is not None and not alt.get("final"):
             alt["waerme_luecke"] = True     # vor dem Abschließen: Dem alten Tag fehlt sein Ende
         self._abschliessen(k, tag)
@@ -285,6 +468,15 @@ class Buchfuehrung:
             zeile["waerme_luecke"] = True
         if delta is not None:
             zeile["waerme_zaehler_kwh"] = (zeile["waerme_zaehler_kwh"] or 0.0) + delta
+        w = self.holz["wiegung"]
+        if w is not None and w["ungueltig"] is None:
+            if delta is not None:
+                w["kwh"] += delta
+            elif messung.waerme_kwh is not None and (vorher is None or messung.waerme_kwh != vorher["stand"]):
+                # Stand der Zähler in der Pause still, fehlt keine Wärme.
+                self._wiegung_ungueltig("Der Wärmezähler wurde neu zugewiesen." if vorher is None
+                                        else "Der Wärmezähler ist zurückgesprungen." if messung.waerme_kwh < vorher["stand"]
+                                        else "Über Mitternacht fehlt ein Stück Zählung.")
         deltas = [d for key, stand in messung.energie_kwh.items() if (d := self._delta(f"energie:{key}", stand, jetzt)[0]) is not None]
         if deltas:
             zeile["verbrauch_kwh"] = (zeile["verbrauch_kwh"] or 0.0) + sum(deltas)
@@ -344,6 +536,10 @@ class Buchfuehrung:
 
 def _tag(zeit: float) -> str:
     return datetime.fromtimestamp(zeit).date().isoformat()
+
+
+def _tagesende(tag: str) -> float:
+    return (datetime.fromisoformat(tag) + timedelta(days=1)).timestamp()
 
 
 def _datum(text: str) -> Optional[date]:

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.0
+
+- Neu: Die App schätzt die verbrannte Holzmenge aus der gemessenen Wasserwärme, je Tag, für 30 Tage und gesamt. Tage, die der Zähler nicht ganz gesehen hat, fehlen in den Summen.
+- Neu: Holzart und Holzfeuchte sind auf der Seite „Kosten“ einstellbar, auch bei eingeschalteter Regelung. Sie bestimmen den Heizwert der Schätzung und gelten auch im Brennstoffvergleich und für künftige Auflagen. Ohne gewählte Holzart gelten die Angaben unter Anlage.
+- Neu: Kalibrieren durch Wiegen: Du wiegst über einige Heiztage das aufgelegte Holz, die App bestimmt daraus, wie viel der Holzenergie im Wasser ankommt.
+- Neu: Die Holzkosten lassen sich wahlweise aus der Wärme statt aus Auflagen × kg buchen. Ohne Umstellung bleibt alles wie bisher.
+- Korrigiert: Nach dem Wechsel auf einen anderen Wärmemengenzähler galt dessen höherer Stand als Wärme des Tages. Jetzt beginnt die Zählung neu.
+- Korrigiert: Fehlte der Wärmemengenzähler vom Abend bis über Mitternacht, galt der alte Tag trotzdem als ganz gemessen. Fehlt mehr als die letzte Stunde, wird seine Wärme jetzt aus dem Holz geschätzt.
+- Hinweis: Gehst du auf eine ältere Version zurück, gehen Holzart, Kostengrundlage und Kalibrierung verloren.
+
 ## 0.9.0
 
 - Geändert: Der Verlauf zeigt alle Linien in einem Feld. Wärmetauscher, Klappe und Pumpe, Wärmeleistung und Kaminzug haben eigene Skalen, so bleibt auch eine kleine Temperaturänderung am Wärmetauscher sichtbar. Am Handy steht rechts eine Skala, du wählst sie durch Antippen des Werts über der Grafik. Die bisherige Darstellung gibt es weiter unter „Getrennt“.

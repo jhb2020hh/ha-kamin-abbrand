@@ -1670,7 +1670,7 @@ class App:
             # Zähler der Erzeuger haben Vorrang, damit nichts doppelt zählt.
             energie[rollen["energiezaehler"]] = stand(rollen["energiezaehler"])
         waerme = stand(rollen.get("waermezaehler")) if rolle_passt("waermezaehler", profil) else None
-        return Messung(waerme, energie, ein.temperatur_c(rollen.get("t_aussen")))
+        return Messung(waerme, energie, ein.temperatur_c(rollen.get("t_aussen")), rollen.get("waermezaehler"))
 
     def _buchen(self, jetzt: float) -> None:
         if self.buchfuehrung is None:
