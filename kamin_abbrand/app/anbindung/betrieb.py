@@ -12,7 +12,7 @@ from typing import Any, Optional
 from anbindung.eingaenge import als_zahl
 from anbindung.einstellungen import atomar_schreiben
 from kern.signale import CAN_STUMM_S, T_DECKEL, fuehler_eigen
-from kern.typen import NEU, PHASEN, Zustand
+from kern.typen import ABBRAND, AUSBRAND, NEU, PHASEN, TuerStand, Zustand
 
 log = logging.getLogger(__name__)
 
@@ -121,6 +121,23 @@ def neu_liefert(app: Any, jetzt: float) -> bool:
 
 # ---- Gesicherter Zustand ----------------------------------------------------
 
+def _zahl_echt(wert: Any) -> bool:
+    return isinstance(wert, (int, float)) and not isinstance(wert, bool) and math.isfinite(wert)
+
+
+def _tuer_stand(roh: Any) -> Optional[TuerStand]:
+    """Der Stand vor dem Öffnen der Tür. Unvollständig oder verdorben zählt er nicht."""
+    try:
+        stand = TuerStand(**roh)
+    except TypeError:
+        return None
+    zahlen = (stand.phase_seit, stand.t_maximum, stand.t_phasenstart, stand.i_anteil, stand.nachlegen_anzahl, stand.auf)
+    frei = (stand.nachgelegt_seit, stand.zu)
+    if (stand.phase not in (ABBRAND, AUSBRAND) or not all(map(_zahl_echt, zahlen))
+            or not all(w is None or _zahl_echt(w) for w in frei)):
+        return None
+    return stand
+
 _PFLICHTFELDER = {"phase", "phase_seit", "t_maximum", "t_phasenstart", "i_anteil", "klappe_soll"}
 _FELDER = {f.name for f in dataclasses.fields(Zustand)}
 
@@ -145,6 +162,7 @@ def zustand_laden(pfad: Path, jetzt: float, gueltig_s: float = ZUSTAND_GUELTIG_S
         if not math.isfinite(zeit) or not 0 <= jetzt - zeit <= gueltig_s:
             return None
         zustand = Zustand(**{k: v for k, v in roh.items() if k in _FELDER})
+        zustand.zugabe_tuer = _tuer_stand(zustand.zugabe_tuer)
         zahlen = [zustand.phase_seit, zustand.t_maximum, zustand.t_phasenstart, zustand.i_anteil, zustand.klappe_soll]
         if not all(isinstance(z, (int, float)) and not isinstance(z, bool) and math.isfinite(z) for z in zahlen):
             return None

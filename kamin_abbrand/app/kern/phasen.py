@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+from kern import zugabe
 from kern.regler import i_start
 from kern.signale import fuehler_eigen, T_DECKEL, Werte, runde, t_oder_null
 from kern.typen import (ABBRAND, ABKUEHLEN, AKTION_SNIFFER_RESTART, AKTION_WARTUNG_AUS,
@@ -35,6 +36,7 @@ class Lauf:
     gestoppt: bool = False
     neu: bool = False                   # Regelstand neu
     signal: str = SIGNAL_FRISCH
+    zugabe: Optional[str] = None        # wie Ergebnis.zugabe
 
     def push(self, titel: str, text: str) -> None:
         self.meldungen.append(Meldung(titel, text))
@@ -219,6 +221,8 @@ def _nach_glut(lauf: Lauf) -> None:
         text = (f"🪵 Glutphase ({runde(w.t)} °C) – Puffer fast voll "
                 f"(unten {runde(w.puffer_u)} °C): besser NICHT nachlegen, "
                 "die Wärme kann nicht mehr abgegeben werden.")
+    elif lauf.z.zugabe_aktiv:
+        text = f"🪵 Glutphase ({runde(w.t)} °C) – die Briketts halten die Glut. Nachlegen geht trotzdem jederzeit."
     elif w.brikett:
         text = (f"🪵 Glutphase ({runde(w.t)} °C) – jetzt nachlegen, falls gewünscht: "
                 "höchstens 2,12 kg (etwa 4 Briketts) quer auf die Grundglut (Arena Aqua 2.0).")
@@ -441,7 +445,9 @@ def _tuer_auf_neu(lauf: Lauf) -> None:
     z = lauf.z
     aus_abbrand = lauf.w.phase == ABBRAND
     seit, tmax = z.phase_seit, z.t_maximum
+    stand = zugabe.schnappschuss(z, lauf.e.jetzt)
     phase_setzen(lauf, TUER_OFFEN)
+    z.zugabe_tuer = stand
     if aus_abbrand:
         z.tuer_aus_abbrand, z.abbrand_seit, z.t_maximum = True, seit, tmax
 
@@ -469,6 +475,55 @@ def _zurueck_in_abbrand(lauf: Lauf) -> None:
 
 ZURUECK_IN_ABBRAND = "Tür zu → zurück in Abbrand (Nachlegen im Abbrand)"
 
+# ---------- Briketts zur Glut dazulegen (kern/zugabe.py) ----------
+
+ZUGABE_LAEUFT_WEITER = "Tür zu → Briketts dazugelegt, Ablauf läuft weiter"
+ZUGABE_NACHTRAEGLICH = "Briketts nachträglich gemeldet → Ablauf läuft weiter"
+
+
+def _warm_genug(lauf: Lauf) -> bool:
+    w = lauf.w
+    return w.t_ok and w.t >= w.abk and lauf.z.zugabe_tuer is not None
+
+
+def _zugabe_tuer_zu(lauf: Lauf) -> bool:
+    z, w = lauf.z, lauf.w
+    return (_in(lauf, TUER_OFFEN) and w.tuer_offen is False and _warm_genug(lauf)
+            and zugabe.angekuendigt(z, z.phase_seit))
+
+
+def _zugabe_spaeter(lauf: Lauf) -> bool:
+    """Erst nach dem Schließen gedrückt: im Anheizen sofort, im Abbrand nur kurz danach."""
+    z, w, s = lauf.z, lauf.w, lauf.z.zugabe_tuer
+    if not (z.zugabe_aktiv and not z.zugabe_drin and _warm_genug(lauf) and w.tuer_offen is not True
+            and s.zu is not None):
+        return False
+    return _in(lauf, ANHEIZEN) or (_in(lauf, ABBRAND) and lauf.e.jetzt - s.zu <= zugabe.RUECKWIRKEND_S)
+
+
+def _wiederherstellen(lauf: Lauf) -> None:
+    """Zurück in den Stand vor dem Öffnen, als wäre die Tür nicht offen gewesen."""
+    z, s = lauf.z, lauf.z.zugabe_tuer
+    phase_setzen(lauf, s.phase)
+    z.phase_seit, z.i_anteil = s.phase_seit, s.i_anteil
+    z.t_maximum = max(s.t_maximum, min(lauf.w.t, T_DECKEL))
+    z.t_phasenstart = s.t_phasenstart
+    z.nachgelegt_seit, z.nachlegen_anzahl = s.nachgelegt_seit, s.nachlegen_anzahl
+    z.zugabe_tuer = None        # verbraucht: Eine weitere Zugabe braucht eine neue Türöffnung
+
+
+def _zugabe_einlegen(lauf: Lauf) -> None:
+    jetzt = lauf.e.jetzt
+    _wiederherstellen(lauf)
+    lauf.zugabe = lauf.zugabe or zugabe.einlegen(lauf.z, jetzt)
+    lauf.z.zugabe_scharf_bis = jetzt + zugabe.NACHSCHLAG_S
+
+
+def _zugabe_nachtragen(lauf: Lauf) -> None:
+    zu = lauf.z.zugabe_tuer.zu
+    _wiederherstellen(lauf)
+    lauf.zugabe = lauf.zugabe or zugabe.einlegen(lauf.z, zu)
+
 
 def nachlegen_im_abbrand(z: Zustand, jetzt: float) -> bool:
     """True direkt nach einer Rückkehr, die als Nachlegen zählt (nicht nur kurz geschaut)."""
@@ -484,19 +539,28 @@ def _regeln_neu() -> tuple[Regel, ...]:
         "Fühler/LUC ausgefallen → Störung":
             lambda r: Regel(r.alias, r.bedingung, _stoerung_fuehler_neu),
         "Ausbrand → Anheizen (Nachlegen erkannt)":
-            lambda r: Regel(r.alias, lambda l: r.bedingung(l) and _nachlegen_belegt(l), r.aktion),
+            lambda r: Regel(r.alias, lambda l: (r.bedingung(l) and _nachlegen_belegt(l)
+                                                and not zugabe.anheizen_gesperrt(l.z, l.e)), r.aktion),
         "Glut → Anheizen (Nachlegen erkannt)":
-            lambda r: Regel(r.alias, lambda l: r.bedingung(l) and _nachlegen_belegt(l), r.aktion),
+            lambda r: Regel(r.alias, lambda l: (r.bedingung(l) and _nachlegen_belegt(l)
+                                                and not zugabe.anheizen_gesperrt(l.z, l.e)), r.aktion),
+        "Abkühlen → Anheizen (Nachlegen erkannt)":
+            lambda r: Regel(r.alias, lambda l: r.bedingung(l) and not zugabe.anheizen_gesperrt(l.z, l.e), r.aktion),
+        "Abbrand → Glut (Temperatur unter Glutschwelle)":
+            lambda r: Regel(r.alias, lambda l: r.bedingung(l) and not zugabe.schonfrist(l.z, l.e.jetzt), r.aktion),
+        "Ausbrand → Glut":
+            lambda r: Regel(r.alias, lambda l: r.bedingung(l) and not zugabe.schonfrist(l.z, l.e.jetzt), r.aktion),
         "Tür auf → Klappe auf":
             lambda r: Regel(r.alias, r.bedingung, _tuer_auf_neu),
         # Fristen ab dem letzten Nachlegen im Abbrand (ohne Nachlegen gleich s)
         "Abbrand → Ausbrand (nach ≥ 15 min, 3 min ≥ Abfall unter min(Maximum, Ziel))":
             lambda r: Regel(r.alias, lambda l: (_in(l, ABBRAND) and l.w.s_frist >= 900
+                                                and not zugabe.schonfrist(l.z, l.e.jetzt)
                                                 and l.w.tmax3 <= min(l.w.tmax, l.w.ziel) - l.w.abfall
                                                 and l.w.twt <= l.w.twmax - 5), r.aktion),
         "Abbrand bricht nach < 15 min zusammen → Anheizfehler":
-            lambda r: Regel(r.alias, lambda l: _in(l, ABBRAND) and l.w.t < l.w.glut and l.w.s_frist < 900,
-                            r.aktion),
+            lambda r: Regel(r.alias, lambda l: (_in(l, ABBRAND) and l.w.t < l.w.glut and l.w.s_frist < 900
+                                                and not zugabe.schonfrist(l.z, l.e.jetzt)), r.aktion),
     }
     regeln = [ersetzt[r.alias](r) if r.alias in ersetzt else r for r in REGELN_PARITAET]
     # Briketts brauchen länger zum Überzünden. Der stille Rücksprung würde sie mit der Glut-Klappe
@@ -512,6 +576,15 @@ def _regeln_neu() -> tuple[Regel, ...]:
     # Nachlegen im Abbrand: vor „Tür zu → Anheizen“, nur mit Messwert ab T Abbrandstart.
     tuer_zu = next(i for i, r in enumerate(regeln) if r.alias == "Tür zu → Anheizen")
     regeln.insert(tuer_zu, Regel(ZURUECK_IN_ABBRAND, _zurueck_in_abbrand_moeglich, _zurueck_in_abbrand))
+    # Die Zugabe geht vor: Sie stellt den Stand vor dem Öffnen wieder her, auch aus dem Ausbrand.
+    stelle = next(i for i, r in enumerate(regeln) if r.alias == ZURUECK_IN_ABBRAND)
+    regeln[stelle:stelle] = [Regel(ZUGABE_LAEUFT_WEITER, _zugabe_tuer_zu, _zugabe_einlegen),
+                             Regel(ZUGABE_NACHTRAEGLICH, _zugabe_spaeter, _zugabe_nachtragen)]
+    # Das Feuer kommt doch noch, aber zu langsam für den Gradienten: Sonst schlösse die Klappe weiter.
+    standby = next(i for i, r in enumerate(regeln) if r.alias == "Anheizfehler → Standby (nach 90 min)")
+    regeln.insert(standby, Regel("Anheizfehler → Anheizen (Abbrandtemperatur erreicht)",
+                                 lambda l: _in(l, ANHEIZFEHLER) and l.w.t_ok and l.w.t >= l.w.tstart,
+                                 _nach(ANHEIZEN)))
     # Quittieren braucht einen Messwert, deshalb direkt hinter „Kein Messwert → Phase halten“.
     stopp = next(i for i, r in enumerate(regeln) if r.alias == "Kein Messwert → Phase halten")
     regeln.insert(stopp + 1, Regel("Fehler quittiert → passende Phase",

@@ -45,6 +45,7 @@ _FEUER_AUS = (GLUT, ABKUEHLEN, STANDBY, ANHEIZFEHLER)
 TEMPERATUR = "temperatur"
 BEI_ABBRAND = "abbrand"
 NACHLEGEN = "nachlegen"
+ZUGABE = "briketts"         # Briketts zur Glut dazugelegt (kern/zugabe.py), keine Auflage Holz
 
 
 @dataclass
@@ -70,6 +71,7 @@ class AuflageStand:
     gruppe_stieg: bool = False          # T stieg schon vor dem Öffnen
     gruppe_gebucht: bool = False
     zurueck: Optional[bool] = None      # nach dem Schließen wieder Abbrand (None: noch offen)
+    letzter_beleg: Optional[str] = None  # Beleg der letzten Auflage, zum Umbuchen auf eine Zugabe
 
 
 def steht_aus(s: AuflageStand) -> bool:
@@ -120,6 +122,7 @@ def tuer_merken(s: AuflageStand, jetzt: float, tuer_offen: Optional[bool], brenn
 def _buchen(s: AuflageStand, jetzt: float, beleg: str, holz_um: Optional[float]) -> str:
     """holz_um: Schließen der Tür dieser Auflage, ohne bekanntes Schließen die Zeit der Buchung."""
     s.holz_um, s.holz_zu = holz_um if holz_um is not None else jetzt, None
+    s.letzter_beleg = beleg
     s.erlaubt, s.letzte, s.zu_seit, s.anheiz_um, s.spaet = False, jetzt, None, None, False
     return beleg
 
@@ -157,13 +160,23 @@ def _gruppe_pruefen(s: AuflageStand, p: Parameter, jetzt: float, t: Optional[flo
 
 def schritt(s: AuflageStand, p: Parameter, jetzt: float, t: Optional[float], tuer_offen: Optional[bool],
             phase: str, uebergang: Optional[tuple], nachgelegt: bool, mit_kontakt: bool = True,
-            brennstoff: str = HOLZ) -> Optional[str]:
+            brennstoff: str = HOLZ, zugabe: Optional[str] = None,
+            zugabe_um: Optional[float] = None) -> Optional[str]:
     """Ein Lauf des führenden Regelstands. Liefert den Beleg, wenn jetzt eine Auflage zählt, sonst None.
 
     phase und uebergang sind das Ergebnis des Laufs, nachgelegt: Rückkehr in den Abbrand nach Nachlegen.
     """
     if mit_kontakt:
         tuer_merken(s, jetzt, tuer_offen, brennstoff)
+    if zugabe is not None:
+        # Diese Türöffnung gehört zur Zugabe: Sie zählt nie als Holz. Die Sperre (letzte) bleibt, wie sie ist.
+        s.gruppe = s.erlaubt = s.spaet = s.zurechtlegen = s.angestiegen = False
+        s.zu_seit = s.holz_zu = s.anheiz_um = None
+        _merken(s, jetzt, t, phase)
+        if zugabe != "neu":
+            return None
+        s.holz_um = zugabe_um if zugabe_um is not None else jetzt
+        return ZUGABE
     erlaubt = s.erlaubt or not mit_kontakt
     beleg = None
     if s.spaet and not s.offen and s.t_vor is not None and t_gueltig(t) and t >= s.t_vor + ANSTIEG_K:
@@ -188,6 +201,12 @@ def schritt(s: AuflageStand, p: Parameter, jetzt: float, t: Optional[float], tue
                 s.anheiz_um, s.anheiz_zu = jetzt, zu
     if mit_kontakt and s.gruppe and not s.offen and s.gruppe_zu is not None:
         beleg = _gruppe_pruefen(s, p, jetzt, t, phase, uebergang) or beleg
+    _merken(s, jetzt, t, phase)
+    return beleg
+
+
+def _merken(s: AuflageStand, jetzt: float, t: Optional[float], phase: str) -> None:
+    """Für den nächsten Lauf: Werte bei geschlossener Tür und die Phase."""
     if not s.offen:
         if t_gueltig(t):
             s.t_zuletzt = t
@@ -196,4 +215,3 @@ def schritt(s: AuflageStand, p: Parameter, jetzt: float, t: Optional[float], tue
         if phase not in (ANHEIZEN, TUER_OFFEN):
             s.anheiz_um = None
     s.phase = phase
-    return beleg

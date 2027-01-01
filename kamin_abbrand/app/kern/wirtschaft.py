@@ -15,6 +15,7 @@ from kern import holz as holzrechnung
 
 HOLZ = "holz"
 BRIKETT_KG_JE_AUFLAGE = 2.12    # kg
+BRIKETT_KG_ZUGABE = 1.06        # kg, zur Glut dazugelegt: 2 Briketts
 BRIKETT_HEIZWERT = 5.3          # kWh/kg (19 MJ/kg)
 VORGABE_MENGE_KWH = 1000.0
 VORGABE_RAUM_WASSER = 0.7
@@ -227,6 +228,7 @@ class Konfiguration:
     laufende_kosten_jahr: float = 0.0
     # Braunkohlebriketts: Aufgabemenge Oranier Arena Aqua 2.0 (Kap. 3.1), Heizwert REKORD/DEBRIV > 19 MJ/kg
     brikett_kg_je_auflage: float = BRIKETT_KG_JE_AUFLAGE
+    brikett_kg_zugabe: float = BRIKETT_KG_ZUGABE        # zur Glut dazugelegt
     brikett_heizwert: float = BRIKETT_HEIZWERT
     brikett_eur_je_kg: Optional[float] = None
     holz_quelle: str = "auflagen"           # woraus die Holzkosten gebucht werden: „auflagen“ oder „waerme“
@@ -262,6 +264,7 @@ def konfiguration_aus(profil: Anlagenprofil, einstellungen: dict, holz_quelle: s
         referenz_sockel=einstellungen.get("referenz_sockel"),
         laufende_kosten_jahr=einstellungen.get("laufende_kosten_jahr") or 0.0,
         brikett_kg_je_auflage=einstellungen.get("brikett_kg_je_auflage") or BRIKETT_KG_JE_AUFLAGE,
+        brikett_kg_zugabe=einstellungen.get("brikett_kg_zugabe") or BRIKETT_KG_ZUGABE,
         brikett_eur_je_kg=einstellungen.get("brikett_eur_je_kg"))
 
 

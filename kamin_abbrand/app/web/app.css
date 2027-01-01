@@ -3,6 +3,7 @@
   --warn: #9a6f00; --crit: #b3261e; --ok: #23806f; --grid: #e8e4de; --blau: #2366a8;
   --standby: #8d887f; --tuer: #4f8fc9; --anheizen: #2f9e44; --abbrand: #2b8a3e; --ausbrand: #a8682e;
   --nachlegen: #c99700; --glut: #7b3fa0; --abkuehlen: #2f74b5; --fehler: #c92a2a; --wartung: #2e8f86;
+  --auf-akzent: #fff;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
@@ -10,6 +11,7 @@
   --warn: #e2b33c; --crit: #f0645a; --ok: #4fc2ad; --grid: #2c2a26; --blau: #6aa6e4;
   --standby: #8a857d; --tuer: #6fa8d6; --anheizen: #51cf66; --abbrand: #40c057; --ausbrand: #c78f55;
   --nachlegen: #fcc419; --glut: #b57edc; --abkuehlen: #6aa6e4; --fehler: #ff6b6b; --wartung: #43a89e;
+  --auf-akzent: #171615;
   color-scheme: dark;
 } }
 :root[data-theme="dark"] {
@@ -17,6 +19,7 @@
   --warn: #e2b33c; --crit: #f0645a; --ok: #4fc2ad; --grid: #2c2a26; --blau: #6aa6e4;
   --standby: #8a857d; --tuer: #6fa8d6; --anheizen: #51cf66; --abbrand: #40c057; --ausbrand: #c78f55;
   --nachlegen: #fcc419; --glut: #b57edc; --abkuehlen: #6aa6e4; --fehler: #ff6b6b; --wartung: #43a89e;
+  --auf-akzent: #171615;
   color-scheme: dark;
 }
 * { box-sizing: border-box }
@@ -64,7 +67,7 @@ main { padding: 20px 24px 60px; max-width: 980px; width: 100% }
 .balken i { display: block; height: 100%; background: var(--akzent) }
 .band { display: flex; gap: 3px }
 .band span { flex: 1; text-align: center; padding: 7px 2px; font-size: .78rem; background: var(--grid); color: var(--muted); border-radius: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.band span.aktiv { background: var(--farbe); color: #fff; font-weight: 600 }
+.band span.aktiv { background: var(--farbe); color: var(--auf-farbe, #000); font-weight: 600 }
 .modus { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden }
 .modus button { font: inherit; font-size: .88rem; padding: 6px 14px; background: none; color: var(--muted); border: 0; cursor: pointer }
 .modus button + button { border-left: 1px solid var(--line) }
@@ -74,7 +77,7 @@ main { padding: 20px 24px 60px; max-width: 980px; width: 100% }
 
 /* Bedienung */
 button.haupt, button.neben { font: inherit; padding: 8px 14px; border-radius: 6px; cursor: pointer; border: 1px solid var(--line) }
-button.haupt { background: var(--akzent); color: #fff; border-color: var(--akzent); font-weight: 600 }
+button.haupt { background: var(--akzent); color: var(--auf-akzent); border-color: var(--akzent); font-weight: 600 }
 button.neben { background: none; color: inherit }
 button:disabled { opacity: .55; cursor: not-allowed }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--akzent); outline-offset: 2px }
@@ -185,3 +188,10 @@ button.wahl[aria-pressed="true"] { background: var(--fg); color: var(--bg); bord
 .vorschlag-zeile { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line) }
 .vorschlag-zeile > div { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere }
 .vorschlag-zeile .wechsel { font-variant-numeric: tabular-nums }
+
+/* Mit dem Finger: Tippflächen mindestens 44 px. */
+@media (pointer: coarse) {
+  .infoknopf { width: 44px; height: 44px }
+  .navi button, .unter button, .modus button, .umschalter button, button.haupt, button.neben { min-height: 44px; min-width: 44px }
+  input[type=range] { min-height: 44px }
+}

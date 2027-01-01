@@ -116,6 +116,10 @@ def fortschreiben(s: DauerStand, phase: str, phase_seit: float, jetzt: float, ta
 
 
 def _phase_wechseln(s: DauerStand, alt: str, phase: str, wann: float, beleg: Optional[str]) -> None:
+    if beleg in (auflage.ZUGABE, "still") and phase == ABBRAND:
+        # Briketts dazugelegt: derselbe Abbrand läuft weiter.
+        s.aus_abbrand = s.per_temperatur = False
+        return
     if phase in _START:
         if alt not in _START:
             s.kandidat = wann

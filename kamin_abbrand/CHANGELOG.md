@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.0
+
+- Neu: Knopf „Briketts zur Glut dazulegen“ auf der Startseite. Legst du zu einem noch brennenden Holzfeuer Briketts, laufen Abbrand, Ausbrand und Glut weiter. Die Klappe bleibt in der Glut mindestens auf der Brikett-Stellung, der Nachlauf gegen Kohlenmonoxid gilt, und die Kosten buchen Briketts (Menge je Zugabe einstellbar).
+- Neu in Home Assistant: Knopf „Briketts zur Glut dazulegen“, Schalter „Holz liegt noch drin“ und Zustand „Briketts im Feuer“. Nach dem Update Home Assistant einmal neu starten.
+- Neu: Lehnt die App das Token ab, fragt Home Assistant nach dem neuen.
+- Neu: Symbol und Logo für den App-Store von Home Assistant.
+- Geändert: Größere Tippflächen am Handy und besser lesbare Schrift im Ablaufband und auf den Hauptknöpfen.
+- Korrigiert: Nach einer zurückgestellten Uhr stand die Regelung still.
+- Korrigiert: Ein Anheizfehler schloss die Klappe, obwohl das Feuer doch noch brannte.
+- Korrigiert: Der Deckel von 60 % griff nach einer Delle beim Anheizen zu früh.
+- Korrigiert: Eine unlesbare Einstellungsdatei wird jetzt gesichert.
+- Korrigiert: Ein Brennstoffwechsel buchte eine alte Auflage um.
+- Korrigiert: „+“ bei den Auflagen bucht den gewählten Brennstoff.
+- Korrigiert: „Klappe manuell“ zeigte in Home Assistant den alten Wert.
+- Korrigiert: Fielen zwei Berechnungen zusammen, konnte im Verlauf eine Auflage fehlen.
+- Korrigiert: Die Startseite verlor beim Auffrischen den Fokus, und das Ziehen am Schieber brach ab.
+- Korrigiert: Aufgeklappte Bereiche unter Einstellungen und Kosten klappten nach dem Speichern zu.
+- Korrigiert: Schlug „Zurücksetzen“ fehl, gab es keine Meldung.
+
 ## 0.10.0
 
 - Neu: Die App schätzt die verbrannte Holzmenge aus der gemessenen Wasserwärme, je Tag, für 30 Tage und gesamt. Tage, die der Zähler nicht ganz gesehen hat, fehlen in den Summen.

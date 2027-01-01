@@ -79,6 +79,30 @@ Der Knopf bleibt auch über einen Neustart an. Er endet, wenn du ihn löst, mit 
 
 Löst du ihn in der Glut, fährt die Klappe zurück auf die Stellung, die dort gerade gilt. Er ersetzt nicht den Blick in den Ofen und keinen CO-Melder.
 
+### Briketts zur Glut dazulegen
+
+Brennt noch genug Holz, legst du ein paar Braunkohlebriketts dazu, damit die Glut lange hält. Das ist **keine neue Auflage**: Abbrand, Ausbrand und Glut laufen weiter, als wäre die Tür nicht offen gewesen.
+
+So gehst du vor:
+
+1. Drücke auf der Startseite **Briketts zur Glut dazulegen**, bevor du die Tür öffnest. Drückst du erst bei offener Tür, geht das auch, ebenso gleich nach dem Schließen (im Anheizen oder in den ersten 5 Minuten zurück im Abbrand).
+2. Öffne die Tür, lege die Briketts ein und schließe sie. Die Karte wartet 15 Minuten auf die Tür.
+
+Die Karte erscheint im Abbrand und Ausbrand, wenn die Regelung eingeschaltet, die Klappe motorisiert und der Brennstoff Holz ist. In Home Assistant gibt es dafür den Knopf „Briketts zur Glut dazulegen“ und den Zustand „Briketts im Feuer“ (an, sobald sie als eingelegt gelten).
+
+Was die App dann anders macht:
+
+- Der Ablauf geht dort weiter, wo er war. Ist das Abgas beim Schließen schon unter „Abkühlen beginnt unter“, heizt sie wie gewohnt an.
+- Im Ausbrand bleibt die Klappe mindestens auf der Brikett-Stellung „Klappe mindestens im Abbrand“, in der Glut mindestens auf der Brikett-Glut-Stellung (Vorgabe 25 %). Glut und Abkühlen dürfen länger dauern.
+- Die ersten 5 Minuten wechselt sie nicht weiter, weil die kalte Luft aus der offenen Tür das Abgas drückt.
+- Auf der Seite „Kosten“ bucht sie Briketts (je Zugabe Vorgabe 1,06 kg, dort einstellbar) und keine Holz-Auflage. Im Verlauf steht „Briketts“. Eine laufende Wiegung wird ungültig.
+
+**Unterschied zu „Brennstoff Briketts“:** Der Brennstoff gilt für eine ganze Auflage Briketts auf Grundglut, mit Zünden bei ganz offener Klappe (siehe unten). „Dazulegen“ ist für einige Briketts in ein noch brennendes Holzfeuer.
+
+**Rückgängig geht es nur, solange nichts eingelegt ist** („Abbrechen“). Öffnest du die Tür innerhalb der 15 Minuten nicht, gelten die Briketts sicherheitshalber als eingelegt; ohne Türkontakt gelten sie sofort als eingelegt. Danach bleibt es dabei, weil glühende Briketts ohne Luft viel **Kohlenmonoxid** bilden: Die Klappe bleibt mindestens auf der Glut-Stellung (25 %), bis der Ofen kalt ist und der Nachlauf (Vorgabe 10 h) vorbei ist.
+
+Ein CO-Melder im Aufstellraum gehört dazu. Lege nur so viele Briketts dazu, wie die Anleitung deines Ofens zusammen mit dem brennenden Holz erlaubt, und nur, wenn der Ofen für Braunkohlebriketts zugelassen ist. Die App kann beides nicht prüfen.
+
 ### Fehler quittieren
 
 Es gibt zwei Arten von Fehlern, die du quittierst. Eine **Störung** quittierst du nicht, dort schaltest du die Regelung wieder ein (siehe oben).
@@ -137,7 +161,7 @@ Die Leistung wählst du mit Eco, Normal und Power auf der Startseite. Sie setzt 
 
 ### Brennstoff Briketts
 
-Den Brennstoff wählst du auf der Startseite (Holz oder Briketts) oder in Home Assistant mit `select.kamin_app_brennstoff`. Er gilt je Auflage und lässt sich in jeder Phase umstellen, ohne dass eine Phase neu beginnt. Am besten stellst du um, bevor du die Tür öffnest. Bei Briketts und Holz zusammen wählst du Briketts.
+Den Brennstoff wählst du auf der Startseite (Holz oder Briketts) oder in Home Assistant mit der Auswahl „Brennstoff“ der Integration (`select.kamin_abbrand_brennstoff`). Er gilt je Auflage und lässt sich in jeder Phase umstellen, ohne dass eine Phase neu beginnt. Am besten stellst du um, bevor du die Tür öffnest. Bei Briketts und Holz zusammen wählst du Briketts.
 
 Mit Briketts zündet die App mit ganz offener Klappe, wartet länger auf den Abbrand, regelt mit mindestens 50 % und hält die Glut mit 25 %. Braunkohle glüht bis zu neun Stunden nach und bildet ohne Luft viel Kohlenmonoxid, auch wenn das Abgas schon kalt wirkt. Deshalb bleibt die Klappe nach dem letzten Brikett-Feuer mindestens auf der Glut-Stellung, bis der Ofen kalt ist und der Nachlauf (Vorgabe 10 h) vorbei ist. Das gilt auch nach dem Zurückstellen auf Holz. Danach stellt die App selbst auf Holz zurück. Die Regler am Ofen stellst du von Hand: bei Briketts Automatikregler auf 2 Uhr und Sekundärluft 30 %, bei Holz zurück auf 5 Uhr und 45–50 %. Ein CO-Melder im Aufstellraum gehört dazu. Ist die Regelung aus, wirkt die Wahl nur auf die Berechnung.
 
@@ -262,7 +286,7 @@ Die Seite **Verlauf** zeigt die letzten 1, 3, 6 oder 12 Stunden oder einen eigen
 
 - **Ablesen:** Wische waagerecht über die Grafik oder halte den Finger kurz ruhig, dann zeigt die Zeile die Werte zu diesem Zeitpunkt. Nach dem Loslassen springt sie zurück auf den neuesten Wert.
 - **Phase und Linien:** Das farbige Band zeigt die Phase. Mit den Schaltern unter der Grafik blendest du Linien aus und ein. Linien ohne Daten, zum Beispiel der Kaminzug ohne Drucksensor, erscheinen nicht.
-- **Tür und Auflagen:** Ein kurzer Balken unter dem Phasenband zeigt, wann die Tür offen war, eine senkrechte Linie mit Dreieck jede gezählte Auflage („Auflage“ oder „Nachgelegt“) zu der Zeit, zu der das Holz hineinkam. Beide Zeichen blendest du unter der Grafik einzeln aus.
+- **Tür und Auflagen:** Ein kurzer Balken unter dem Phasenband zeigt, wann die Tür offen war, eine senkrechte Linie mit Dreieck jede gezählte Auflage („Auflage“, „Nachgelegt“ oder „Briketts“) zu der Zeit, zu der das Holz hineinkam. Beide Zeichen blendest du unter der Grafik einzeln aus.
 - **Tastatur:** Pfeiltasten wählen den Zeitpunkt, mit Umschalttaste in größeren Schritten. Pos1 und Ende springen an den Rand, Escape zeigt wieder den neuesten Wert.
 
 ## Kosten

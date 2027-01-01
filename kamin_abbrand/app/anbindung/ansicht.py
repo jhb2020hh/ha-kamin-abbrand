@@ -11,7 +11,7 @@ from anbindung.buchfuehrung import EINSTELLUNGEN, SALDO, VORGABEN
 from anbindung.einstellungen import AUSGANG, HAND_DAUERN_MIN, ROLLEN
 from anbindung.verlauf import (aenderungen_lesen, proben_lesen, regler_proben,  # noqa: F401
                                regler_zeitraeume, verlauf_lesen)
-from kern import abbrand_dauer, holz, lernen, wartung, wirtschaft
+from kern import abbrand_dauer, holz, lernen, wartung, wirtschaft, zugabe
 from kern.wirtschaft import leistung_nach_kw
 from kern.typen import (ABBRAND, ABKUEHLEN, ANHEIZEN, ANHEIZFEHLER, AUSBRAND, BRIKETTS, GLUT, NEU, PARITAET,
                         SIGNAL_FRISCH, SIGNAL_STUMM, STANDBY, STOERUNG, TUER_OFFEN, WARTUNG)
@@ -53,6 +53,12 @@ INFO_REGELUNG_AUS = "Die Regelung der App ist aus. Die Phase ist berechnet, die 
 PHASENBAND = (STANDBY, ANHEIZEN, ABBRAND, AUSBRAND, GLUT, ABKUEHLEN)
 NACHLEGEN_TEXT = "Glutphase: Jetzt kannst du nachlegen."
 NACHLEGEN_TEXT_BRIKETTS = "Glutphase: Jetzt kannst du nachlegen, höchstens 2,12 kg (etwa 4 Briketts) quer auf die Glut."
+ZUGABE_GLUT_TEXT = "Die Briketts halten die Glut. Nachlegen geht trotzdem jederzeit."
+ZUGABE_AUS_TEXT = "Briketts dazulegen geht nur, wenn die Regelung der App eingeschaltet ist."
+ZUGABE_EINMESSEN_TEXT = "Beim Einmessen steht die Klappe auf 100 %, Briketts dazulegen geht erst danach."
+ZUGABE_BRIKETTS_TEXT = "Der Brennstoff steht schon auf Briketts, dafür braucht es keine Zugabe."
+ZUGABE_PHASE_TEXT = "Das geht nur, solange das Feuer brennt oder ausbrennt."
+ZUGABE_DRIN_TEXT = "Die Briketts gelten schon als eingelegt. Wegen Kohlenmonoxid lässt sich das nicht zurücknehmen."
 _FEUER_PHASEN = (ANHEIZEN, ABBRAND, AUSBRAND, GLUT)
 
 
@@ -254,6 +260,33 @@ def _tag_zeigen(z: dict, k: wirtschaft.Konfiguration) -> dict:
             "ohne_menge": z["ohne_menge"]}
 
 
+def zugabe_hindernis(app: Any, jetzt: float) -> Optional[str]:
+    """None, wenn jetzt Briketts zur Glut dazugelegt werden dürfen, sonst der Grund."""
+    if not app.im_betrieb:
+        return ZUGABE_AUS_TEXT
+    if getattr(app, "einmessen_handregelung", False):
+        return ZUGABE_EINMESSEN_TEXT
+    if app.speicher.brennstoff == BRIKETTS:
+        return ZUGABE_BRIKETTS_TEXT
+    neu = app.steuerungen.get(NEU)
+    if neu is None or not zugabe.moeglich(neu.zustand, jetzt):
+        return ZUGABE_PHASE_TEXT
+    return None
+
+
+def zugabe_zeigen(app: Any, jetzt: float) -> dict:
+    """Karte „Briketts zur Glut dazulegen“ und Integration."""
+    stand, grund = app.speicher.zugabe, zugabe_hindernis(app, jetzt)
+    p = app.parameter_neu
+    return {
+        "moeglich": grund is None, "grund": grund,
+        "aktiv": stand["aktiv"], "drin": stand["drin"],
+        "scharf_bis": stand["scharf_bis"] if stand["aktiv"] and not stand["drin"] else None,
+        "seit": stand["zu"] if stand["aktiv"] and stand["drin"] else None,
+        "klappe": float(max(p.klappe_glut, p.klappe_glut_brikett)),
+    }
+
+
 def hand_zeigen(app, jetzt: float) -> dict:
     """Handbetrieb der App für Karte und Integration."""
     sp = app.speicher
@@ -289,6 +322,8 @@ def status(app: Any, jetzt: Optional[float] = None) -> dict:
     brennstoff = app.speicher.brennstoff
     if nachlegen:
         stil, satz = "nachlegen", NACHLEGEN_TEXT_BRIKETTS if brennstoff == BRIKETTS else NACHLEGEN_TEXT
+    if phase == GLUT and app.speicher.zugabe["aktiv"]:
+        satz = ZUGABE_GLUT_TEXT
     neu = app.letzte.get(NEU)
     paritaet = app.letzte.get(PARITAET)
     signal = neu[0].signal if neu else None
@@ -335,6 +370,7 @@ def status(app: Any, jetzt: Optional[float] = None) -> dict:
         "abgas": t,
         "ziel": app.speicher.parameter_neu.get("t_ziel", p.t_ziel),     # eingestellt, stellt auch die Integration
         "ziel_wirksam": _ziel_wirksam(app, neu, p.t_ziel),
+        "zugabe": zugabe_zeigen(app, jetzt),
         "restholz": app.speicher.restholz,
         "restholz_moeglich": app.im_betrieb,
         "klappe_soll": gesendet if gesendet is not None else (z.klappe_soll if z else None),
@@ -366,7 +402,7 @@ def status(app: Any, jetzt: Optional[float] = None) -> dict:
         "handbetrieb": ein.wert(_rolle(app, "handbetrieb")) == "on" or hand["aktiv"],
         "hand": hand,
         "wartung": ein.wert(_rolle(app, "wartung")) == "on",
-        "klappe_manuell": p.klappe_manuell,
+        "klappe_manuell": hand["klappe"],
         "leistung": leistung_app or leistung_live,
         "leistung_live": leistung_live,
         "leistung_eigen": leistung_app is not None,

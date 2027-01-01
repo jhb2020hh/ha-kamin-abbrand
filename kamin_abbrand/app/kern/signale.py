@@ -181,6 +181,8 @@ class Werte:
     nachlauf: bool = False              # Kohle glüht womöglich noch: Klappe nicht unter kglut_brikett
     kglut_brikett: float = 25
     g_kurz: Optional[float] = None      # Steigung über 60 s für den Vorhalt der Regelstrategie 2.0
+    zugabe: bool = False                # Briketts zur Glut dazugelegt: im Ausbrand mindestens kmin_brikett
+    kmin_brikett: float = 50
     # Ausbrand, Glut, Restholz (nur Regelstand neu, siehe kern.typen.Parameter)
     kausbrand: float = 50
     ausbrand_rate: float = 3            # %/min
@@ -221,7 +223,7 @@ def klappe_hoechstens(p: Parameter, spitze_vorbei: bool, restholz: bool = False)
 
 
 def werte_ermitteln(e: Eingaben, p: Parameter, z: Zustand, brikett: bool = False,
-                    nachlauf: bool = False, neu: bool = False) -> Werte:
+                    nachlauf: bool = False, neu: bool = False, zugabe: bool = False) -> Werte:
     t = t_oder_null(e.t)
     tref = z.t_phasenstart
     return Werte(
@@ -279,6 +281,8 @@ def werte_ermitteln(e: Eingaben, p: Parameter, z: Zustand, brikett: bool = False
         nachlauf=nachlauf,
         kglut_brikett=p.klappe_glut_brikett,
         g_kurz=e.g_kurz,
+        zugabe=zugabe,
+        kmin_brikett=p.klappe_min_abbrand_brikett,
         kausbrand=p.klappe_ausbrand,
         ausbrand_rate=max(p.ausbrand_rate, 0),
         glut_dauer=p.glut_schliessdauer * 60,

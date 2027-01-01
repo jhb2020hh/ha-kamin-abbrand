@@ -52,6 +52,8 @@ def _ausbrand_neu(w: Werte, basis: float, dt: float) -> float:
     k = max(basis - w.ausbrand_rate * dt / 60, w.kausbrand)
     if w.brikett:
         k = max(k, w.kmin)
+    if w.zugabe:
+        k = max(k, w.kmin_brikett)
     return min(k, w.kmax)
 
 

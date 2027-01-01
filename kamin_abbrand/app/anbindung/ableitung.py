@@ -22,7 +22,9 @@ class Ableitung:
     @staticmethod
     def _anhaengen(reihe: deque, zeit: float, wert: float, fenster_s: float) -> None:
         if reihe and zeit <= reihe[-1][0]:
-            return
+            if zeit >= reihe[-1][0] - fenster_s:
+                return
+            reihe.clear()       # Die Uhr ist weit zurückgesprungen: neu beginnen, statt alles zu verwerfen
         reihe.append((zeit, wert))
         while reihe and reihe[0][0] < zeit - fenster_s:
             reihe.popleft()

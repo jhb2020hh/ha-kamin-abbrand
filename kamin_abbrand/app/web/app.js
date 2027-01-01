@@ -20,7 +20,26 @@ function h(tag, eigenschaften, ...kinder) {
   for (const kind of kinder.flat()) if (kind !== null && kind !== undefined && kind !== false) el.append(kind);
   return el;
 }
-const zeige = (...kinder) => inhalt.replaceChildren(...kinder.flat().filter(Boolean));
+// Seiten werden ganz neu gebaut. Aufgeklappte Teile und der Fokus überstehen das.
+const aufgeklappt = new Map();      // "Seite|Überschrift" → offen, auch von Hand geschlossen bleibt geschlossen
+const MIT_FOKUS = ["start", "kosten", "einstellungen", "regler"];
+const fokusSchluessel = (el) => el.dataset.k || [el.closest("[role=group]")?.getAttribute("aria-label"), el.tagName, el.getAttribute("aria-label") || el.name || el.textContent].join("|");
+const fokussierbare = () => [...inhalt.querySelectorAll("button, input, select, summary")];
+const teile = () => [...inhalt.querySelectorAll("details:not(.unterteil)")].map((d) => [d, d.querySelector("summary").textContent]);
+function zeige(...kinder) {
+  const vorher = inhalt.dataset.seite;
+  for (const [d, titel] of teile()) aufgeklappt.set(`${vorher}|${titel}`, d.open);
+  let fokus = null;
+  const aktiv = document.activeElement;
+  if (vorher === seite && MIT_FOKUS.includes(seite) && inhalt.contains(aktiv)) {
+    const k = fokusSchluessel(aktiv);
+    fokus = { k, nr: fokussierbare().filter((el) => fokusSchluessel(el) === k).indexOf(aktiv) };
+  }
+  inhalt.replaceChildren(...kinder.flat().filter(Boolean));
+  inhalt.dataset.seite = seite;
+  for (const [d, titel] of teile()) if (aufgeklappt.has(`${seite}|${titel}`)) d.open = aufgeklappt.get(`${seite}|${titel}`);
+  if (fokus) fokussierbare().filter((el) => fokusSchluessel(el) === fokus.k)[fokus.nr]?.focus({ preventScroll: true });
+}
 const zahl = (w, stellen = 0) => (w === null || w === undefined) ? "–" : Number(w).toLocaleString("de-DE", { maximumFractionDigits: stellen, minimumFractionDigits: stellen });
 function dauer(s) { if (s === null || s === undefined) return "–"; s = Math.round(s); if (s < 90) return `${s} s`; const m = Math.round(s / 60); return m < 90 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; }
 const uhr = (z) => new Date(z * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -216,10 +235,36 @@ function restholzKarte(s) {
   if (!s.hand || !s.hand.motorisiert) return null;
   if (!s.restholz && !["Abbrand", "Ausbrand", "Glut", "Abkühlen"].includes(s.phase)) return null;
   return h("div", { klasse: "karte", stil: s.restholz ? "--farbe:var(--warn)" : null },
-    h("button", { type: "button", klasse: s.restholz ? "haupt" : "neben", "aria-pressed": String(s.restholz), disabled: !s.restholz && !s.restholz_moeglich,
+    h("button", { type: "button", "data-k": "restholz", klasse: s.restholz ? "haupt" : "neben", "aria-pressed": String(s.restholz), disabled: !s.restholz && !s.restholz_moeglich,
       onclick: () => restholzSenden(!s.restholz) }, s.restholz ? "Holz liegt noch drin: an – lösen" : "Holz liegt noch drin"),
     h("p", { klasse: "leise", stil: "margin-top:8px" }, s.restholz || s.restholz_moeglich ? "Klappe bleibt offen, bis du nachlegst oder den Knopf löst."
       : "Geht nur, wenn die Regelung der App eingeschaltet ist."));
+}
+
+// ---- Briketts zur Glut dazulegen ---------------------------------------
+let brikettLaeuft = false;     // Doppeltes Antippen sendet nur einmal.
+async function brikettSenden(an) {
+  if (brikettLaeuft) return;
+  brikettLaeuft = true;
+  try { await api("api/briketts_dazu", { an }); toast(an ? "Vorgemerkt. Lege die Briketts zur Glut." : "Abgebrochen."); } catch (f) { melden(f); }
+  brikettLaeuft = false;
+  aktualisieren();
+}
+// Ohne s.zugabe (ältere App) und ohne Klappe mit Motor gibt es keine Karte.
+function brikettKarte(s) {
+  const z = s.zugabe;
+  if (!z || !s.hand || !s.hand.motorisiert || !(z.moeglich || z.aktiv)) return null;
+  const knopf = (an, klasse, text) => h("button", { type: "button", klasse, "data-k": "briketts", onclick: () => brikettSenden(an) }, text);
+  const satz = (text) => h("p", { klasse: "leise", stil: "margin-top:8px" }, text);
+  const karte = (...kinder) => h("div", { klasse: "karte", stil: z.aktiv ? "--farbe:var(--warn)" : null }, ...kinder);
+  if (!z.aktiv) return karte(knopf(true, "neben", "Briketts zur Glut dazulegen"),
+    satz("Vor dem Öffnen der Tür drücken. Der Abbrand läuft weiter, die Glut hält länger."));
+  if (!z.drin) return karte(h("h2", {}, "Jetzt Briketts einlegen"),
+    z.scharf_bis && h("p", { stil: "margin-bottom:10px" }, `Bis ${uhrKurz(z.scharf_bis)} Uhr gilt die nächste Türöffnung als Zugabe.`),
+    knopf(false, "neben", "Abbrechen"), satz("Abbrechen geht nur, solange noch keine Briketts eingelegt sind."));
+  return karte(h("p", { stil: z.moeglich ? "margin-bottom:10px" : null },
+    h("b", {}, z.seit ? `Briketts seit ${uhrKurz(z.seit)} Uhr im Feuer` : "Briketts im Feuer"), `, Klappe in der Glut mindestens ${zahl(z.klappe)} %.`),
+    z.moeglich && knopf(true, "neben", "Weitere Briketts dazulegen"));
 }
 
 // ---- Start -------------------------------------------------------------
@@ -272,7 +317,7 @@ async function leistungWaehlen(modus) {
 }
 function startZeichnen(s) {
   const experte = ansicht === "experte";
-  const f = `var(${STIL_FARBE[s.stil] || "--standby"})`;
+  const farbName = STIL_FARBE[s.stil] || "--standby", f = `var(${farbName})`;
   const karte = h("div", { klasse: "karte", stil: `--farbe:${f}` },
     h("div", { klasse: "status" },
       h("div", { klasse: "punkt" + (s.blinkt ? " blinkt" : "") }),
@@ -330,7 +375,7 @@ function startZeichnen(s) {
     h("p", {}, fu.drift === null ? `Verschmutzung: lernt noch (${zahl(fu.abbraende)} von ${fu.abbraende_noetig} Abbränden)` : `Verschmutzung: ${zahl(fu.drift * 100)} % des gelernten Werts (unter 70 % oder über 140 % meldet sich die App)`),
     h("p", { klasse: "leise" }, "Bei kaltem Ofen vergleicht die App den Fühler mit dem Wärmetauscher, im Abbrand mit der Wasserleistung."),
     h("p", { stil: "margin-top:8px" }, h("button", { klasse: "textknopf", onclick: async () => { if (!confirm("Fühler getauscht oder umgebaut? Die App lernt die Vergleichswerte dann neu.")) return; try { await api("api/fuehler/neu_lernen", {}); toast("Die App lernt den Fühler neu."); aktualisieren(); } catch (f2) { melden(f2); } } }, "Fühler getauscht: neu lernen")));
-  const band = h("div", { klasse: "karte", stil: `--farbe:${f}` }, h("div", { klasse: "etikett" }, "Ablauf"),
+  const band = h("div", { klasse: "karte", stil: `--farbe:${f};--auf-farbe:${schriftAuf(farbe(farbName))}` }, h("div", { klasse: "etikett" }, "Ablauf"),
     h("div", { klasse: "band" }, s.phasenband.map((p) => h("span", { klasse: p === s.phase ? "aktiv" : "" }, p))));
 
   const app = s.app.neu;
@@ -372,7 +417,7 @@ function startZeichnen(s) {
   const einrichtung = s.einrichtung.length > 0 && h("div", { klasse: "karte" }, h("h2", {}, "Einrichtung noch nicht fertig"),
     h("p", { klasse: "leise" }, `${s.einrichtung.length === 1 ? "Eine Angabe fehlt" : `${s.einrichtung.length} Angaben fehlen`} noch. Ofenart, Puffer und Wärmeerzeuger stehen unter Anlage, die Sensoren unter Ein-/Ausgänge.`),
     h("p", { stil: "margin-top:10px" }, h("button", { klasse: "textknopf", onclick: () => gehe("anlage") }, "Zur Anlage"), " ", h("button", { klasse: "textknopf", onclick: () => gehe("eingaenge") }, "Zu den Ein-/Ausgängen")));
-  zeige(...[ansichtUmschalter(), einmessenStartKarte(s), stoerungKarte(s), fehlt, einrichtung, fehlerKarte, klappeWarnung, wasser, fuehlerKarte, reinigung, leistungKarte, karte, restholzKarte(s), werte, dauerKarte, band, handKarte(s)].filter(Boolean));
+  zeige(...[ansichtUmschalter(), einmessenStartKarte(s), stoerungKarte(s), fehlt, einrichtung, fehlerKarte, klappeWarnung, wasser, fuehlerKarte, reinigung, leistungKarte, karte, restholzKarte(s), brikettKarte(s), werte, dauerKarte, band, handKarte(s)].filter(Boolean));
 }
 
 // ---- Kosten ------------------------------------------------------------
@@ -531,7 +576,7 @@ function einstellungenKarte(d) {
   const r = d.referenz;
   return [h("details", { klasse: "karte" }, h("summary", {}, "Amortisation einstellen"),
       h("div", { klasse: "angaben", stil: "margin-top:10px" }, feld("investition", w), feld("laufende_kosten_jahr", `${w}/Jahr`, "z. B. Schornsteinfeger, Wartung"), feld("jahreswaerme_kwh", "kWh", "für die Prognose"),
-        feld("brikett_kg_je_auflage", "kg", "Arena Aqua 2.0: höchstens 2,12 kg"), feld("brikett_eur_je_kg", `${w}/kg`, "Briketts")),
+        feld("brikett_kg_je_auflage", "kg", "Arena Aqua 2.0: höchstens 2,12 kg"), e.brikett_kg_zugabe && feld("brikett_kg_zugabe", "kg"), feld("brikett_eur_je_kg", `${w}/kg`, "Briketts")),
       h("h3", { stil: "margin-top:14px" }, "Referenz der bisherigen Heizung"),
       h("p", { klasse: "leise" }, "Verbrauch an einem Tag ohne Feuer: größter Wert aus a − b × Außentemperatur und Sockel, in kWh Endenergie je Tag. Ohne Referenz wird die Einsparung geschätzt."),
       h("div", { klasse: "angaben" }, feld("referenz_a", "kWh"), feld("referenz_b", "kWh/K"), feld("referenz_sockel", "kWh")),
@@ -746,7 +791,7 @@ function feldZeile(f, neu) {
     h("div", { klasse: "unten" }, h("span", { klasse: "chip" + (f.eigen ? " eigen" : "") }, f.quelle),
       f.eigen && f.live !== null && h("span", { klasse: "leise" }, `Helfer in Home Assistant: ${zahl(f.live, Number.isInteger(f.live) ? 0 : 2)} ${f.einheit}`),
       f.eigen && f.vorgabe !== null && f.vorgabe !== undefined && h("span", { klasse: "leise" }, `Vorgabe: ${zahl(f.vorgabe, Number.isInteger(f.vorgabe) ? 0 : 2)} ${f.einheit}`),
-      f.eigen && h("button", { klasse: "textknopf", onclick: async () => { await setzen(f.name, null); toast("Zurückgesetzt"); neu(); } }, "Zurücksetzen")),
+      f.eigen && h("button", { klasse: "textknopf", "data-k": `zurueck:${f.name}`, onclick: async () => { try { await setzen(f.name, null); toast("Zurückgesetzt"); } catch (x) { melden(x); } neu(); } }, "Zurücksetzen")),
     f.rueckfrage_bestaetigt && h("p", { klasse: "warnung" }, `Unter ${zahl(f.rueckfrage_unter, 0)} ${f.einheit} am ${uhr(f.rueckfrage_bestaetigt.zeit)} bestätigt.`));
 }
 async function einstellungenZeichnen() {
@@ -763,7 +808,7 @@ function schieber(f) {
     h("input", { type: "range", min: f.minimum, max: f.maximum, step: f.schritt, value: f.wert, "aria-label": f.titel,
       oninput: (e) => { anzeige.textContent = `${zahl(e.target.value, 2)} ${f.einheit}`; },
       onchange: async (e) => { try { await setzen(f.name, Number(e.target.value)); toast(`${f.titel} gilt ab sofort für die App`); } catch (x) { melden(x); reglerZeichnen(); } } }),
-    f.eigen && h("button", { klasse: "textknopf", onclick: async () => { await setzen(f.name, null); reglerZeichnen(); } }, `Zurücksetzen auf ${zahl(f.live, 2)}`));
+    f.eigen && h("button", { klasse: "textknopf", "data-k": `zurueck:${f.name}`, onclick: async () => { try { await setzen(f.name, null); } catch (x) { melden(x); } reglerZeichnen(); } }, `Zurücksetzen auf ${zahl(f.live, 2)}`));
 }
 function vorschlagZeigen(v) {
   if (!v) return null;
@@ -853,9 +898,35 @@ const SEITEN = { start: null, verlauf: verlaufZeichnen, kosten: kostenZeichnen, 
 const UNTERREITER = [["einstellungen", "Parameter"], ["anlage", "Anlage"], ["eingaenge", "Ein-/Ausgänge"], ["regler", "Regler"], ["einmessen", "Einmessen"], ["benachrichtigungen", "Benachrichtigungen"]];
 const imUnterreiter = (name) => UNTERREITER.some(([k]) => k === name);
 let seite = "start";
+// Solange in der Startseite ein Finger, die Maus oder die Leertaste drückt, bleibt sie stehen: Ein Neubau würde das
+// Antippen schlucken und das Ziehen am Schieber abbrechen. Der neueste Stand wird nach dem Loslassen nachgeholt.
+let gedrueckt = false, wartend = null;
+function startAuffrischen(s) {
+  if (gedrueckt) { wartend = s; return; }
+  wartend = null;
+  startZeichnen(s);
+}
+function loslassen() {
+  if (!gedrueckt) return;
+  gedrueckt = false;
+  // Etwas später: Beim Antippen kommt der Klick erst nach dem Loslassen und braucht den alten Knopf.
+  setTimeout(() => { if (!gedrueckt && wartend && seite === "start") startAuffrischen(wartend); }, 300);
+}
+inhalt.addEventListener("pointerdown", () => { gedrueckt = true; });
+inhalt.addEventListener("keydown", (e) => { if (e.key === " ") gedrueckt = true; });
+for (const art of ["pointerup", "pointercancel", "keyup"]) window.addEventListener(art, loslassen, true);
+window.addEventListener("pointermove", (e) => { if (!e.buttons) loslassen(); }, true);     // außerhalb losgelassen
+window.addEventListener("blur", loslassen);
+// Eine verspätete Antwort darf keinen neueren Stand überschreiben.
+let abfrageNr = 0, gezeigteNr = 0;
 async function aktualisieren() {
-  try { const s = await api("api/status"); bannerZeigen(s); if (seite === "start") startZeichnen(s); else if (seite === "service") regelungAuffrischen(s); else if (seite === "einmessen") einmessenAuffrischen(s); }
-  catch (f) { if (seite === "start") zeige(h("div", { klasse: "karte" }, `Keine Daten: ${f.message}`)); }
+  const nr = ++abfrageNr;
+  try {
+    const s = await api("api/status");
+    if (nr < gezeigteNr) return;
+    gezeigteNr = nr;
+    bannerZeigen(s); if (seite === "start") startAuffrischen(s); else if (seite === "service") regelungAuffrischen(s); else if (seite === "einmessen") einmessenAuffrischen(s);
+  } catch (f) { if (nr >= gezeigteNr && seite === "start" && !gedrueckt) zeige(h("div", { klasse: "karte" }, `Keine Daten: ${f.message}`)); }
 }
 async function gehe(name) {
   if (einmessenOffen !== null && einmessenGeaendert) {
@@ -876,6 +947,8 @@ async function gehe(name) {
 }
 document.querySelectorAll(".navi button").forEach((b) => b.addEventListener("click", () => gehe(b.dataset.seite)));
 aktualisieren().finally(() => gehe(location.hash.slice(1) || "start"));
+// Die Schrift im Ablaufband hängt an der Farbe, also auch an hell oder dunkel.
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (seite === "start") aktualisieren(); });
 // Im Hintergrund nicht abfragen; beim Zurückkehren sofort, damit eine abgelaufene Sitzung gleich erneuert wird.
 setInterval(() => { if (!document.hidden) aktualisieren(); }, 5000);
 const verlaufTakt = () => { if (!document.hidden && seite === "verlauf" && verlaufNachfuehren) verlaufNachfuehren(); };

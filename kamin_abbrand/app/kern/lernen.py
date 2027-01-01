@@ -70,7 +70,7 @@ def _trend(fenster: list[tuple[float, float, float]]) -> Optional[tuple[float, f
     return (mittel(hinten, 1) - mittel(vorn, 1)) / minuten, mittel(hinten, 2) - mittel(vorn, 2)
 
 
-def _tuer(l: Lernstand, e: Eingaben, p: Parameter, phase: str) -> bool:
+def _tuer(l: Lernstand, e: Eingaben, p: Parameter, phase: str, zugabe: bool = False) -> bool:
     """Grenzen der Auflage. True, solange nichts zu rechnen ist."""
     if e.tuer_offen:
         l.tuer_seit = e.jetzt if l.tuer_seit is None else l.tuer_seit
@@ -78,8 +78,8 @@ def _tuer(l: Lernstand, e: Eingaben, p: Parameter, phase: str) -> bool:
         l._ende_seit = None
         return True
     if l.tuer_seit is not None:
-        # Kurz geschaut: dieselbe Auflage läuft weiter.
-        if e.jetzt - l.tuer_seit >= p.tuer_nachlegen_min_s or l.seit is None:
+        # Kurz geschaut oder Briketts zur Glut dazugelegt: dieselbe Auflage läuft weiter.
+        if (e.jetzt - l.tuer_seit >= p.tuer_nachlegen_min_s and not zugabe) or l.seit is None:
             _neu(l, e.jetzt)
         l.tuer_seit = None
     if phase == ANHEIZEN and (l.ausbrand is not None or (
@@ -98,12 +98,12 @@ def _tuer(l: Lernstand, e: Eingaben, p: Parameter, phase: str) -> bool:
 
 
 def beobachten(l: Lernstand, e: Eingaben, p: Parameter, phase: str, klappe: float,
-               gestellt: bool = True) -> None:
+               gestellt: bool = True, zugabe: bool = False) -> None:
     """Ein Lauf des Regelstands „neu“, nach dem Regler. Ändert nur `l`.
 
     gestellt=False: Die App hält die Klappe nicht, ihr Soll sagt dann nichts über das Feuer.
     """
-    ruht = _tuer(l, e, p, phase)
+    ruht = _tuer(l, e, p, phase, zugabe)
     vorher, l._phase = l._phase, phase
     if ruht or not t_gueltig(e.t) or e.brennstoff == BRIKETTS:
         return
@@ -115,7 +115,8 @@ def beobachten(l: Lernstand, e: Eingaben, p: Parameter, phase: str, klappe: floa
         l._ende_seit = None
         return
     if l.spitze is None or t > l.spitze:
-        l.spitze, l._unter_seit = t, None
+        # Eine neue Spitze: Die alte war nur eine Delle, etwa im Anheizen.
+        l.spitze, l._unter_seit, l.spitze_vorbei, l.ziel = t, None, False, None
     elif t > l.spitze - SPITZE_VORBEI_K:
         l._unter_seit = None
     elif l._unter_seit is None:

@@ -456,6 +456,14 @@ def _zeit_vorab(text: str) -> Optional[float]:
         return None
 
 
+def _marke_umziehen(von: dict, nach: dict) -> None:
+    """Die Marke einer Auflage geht mit einer ausgelassenen Zeile nicht verloren."""
+    anzeige = von.get("anzeige") or {}
+    if anzeige.get("auflage_um") is not None:
+        nach["anzeige"] = {**(nach.get("anzeige") or {}), "auflage_um": anzeige["auflage_um"],
+                           "auflage_art": anzeige.get("auflage_art")}
+
+
 def _tag_lesen(dateien: list[tuple[str, Any]], puffer: list[str], von: float, bis: float) -> list[dict]:
     gesehen: dict[tuple[float, str], dict] = {}
     for art, quelle in dateien + [(KOMPAKT, puffer)]:
@@ -475,7 +483,9 @@ def _tag_lesen(dateien: list[tuple[str, Any]], puffer: list[str], von: float, bi
                 continue        # gültiges JSON, aber keine Zeile des Verlaufs
             jetzt = zeile["eingaben"]["jetzt"]
             if von <= jetzt <= bis and (zeile.get("live") or zeile.get("ergebnis")):
-                gesehen.setdefault((round(jetzt, 2), zeile["regelstand"]), zeile)
+                erste = gesehen.setdefault((round(jetzt, 2), zeile["regelstand"]), zeile)
+                if erste is not zeile:
+                    _marke_umziehen(zeile, erste)   # zwei Läufe in denselben 10 ms
     neu = sorted(zeit for zeit, stand in gesehen if stand != "paritaet")
 
     def eigenstaendig(zeit: float) -> bool:
@@ -489,8 +499,7 @@ def _tag_lesen(dateien: list[tuple[str, Any]], puffer: list[str], von: float, bi
             continue
         # Führt paritaet, steht die Marke dort: Sie zieht in die nächste Zeile um, die bleibt.
         naechste = wahl[min(wahl, key=lambda n: abs(n[0] - k[0]))]
-        naechste["anzeige"] = {**(naechste.get("anzeige") or {}), "auflage_um": anzeige["auflage_um"],
-                               "auflage_art": anzeige.get("auflage_art")}
+        _marke_umziehen(zeile, naechste)
     return list(wahl.values())
 
 

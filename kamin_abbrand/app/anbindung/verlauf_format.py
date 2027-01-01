@@ -25,7 +25,8 @@ VORGABEN: dict[str, dict[str, Any]] = {
     "e": {"tuer_offen": False, "wartung": False, "handbetrieb": False, "ausloeser": "tick",
           "tuerkontakt_vorhanden": True, "brennstoff": "Holz", "fuehler_defekt": False, "restholz": False,
           "spitze_vorbei": False},
-    "s": {"daempfung": 1, "sw_richtung": 0, "sw_wellen": [], "tuer_aus_abbrand": False, "nachlegen_anzahl": 0},
+    "s": {"daempfung": 1, "sw_richtung": 0, "sw_wellen": [], "tuer_aus_abbrand": False, "nachlegen_anzahl": 0,
+          "zugabe_aktiv": False, "zugabe_drin": False, "zugabe_vorher": False},
     "a": {"meldungen": [], "aktionen": [], "signal": "frisch"},
 }
 STELLEN = {"daempfung": 4, "t_alter_s": 0, "dp_alter_s": 0, "can_alter_s": 0}

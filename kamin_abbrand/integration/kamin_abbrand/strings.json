@@ -9,12 +9,20 @@
       "hassio_confirm": {
         "title": "Kamin Abbrand",
         "description": "Die App Kamin Abbrand wurde gefunden. Soll sie als Gerät hinzugefügt werden?"
+      },
+      "reauth_confirm": {
+        "title": "Token erneuern",
+        "description": "Die App lehnt das Token ab. Du findest das neue in der App auf der Seite Service.",
+        "data": { "token": "Token" }
       }
     },
     "error": {
       "nicht_erreichbar": "Die App ist nicht erreichbar.",
       "token_falsch": "Das Token stimmt nicht."
     },
-    "abort": { "already_configured": "Kamin Abbrand ist bereits eingerichtet." }
+    "abort": {
+      "already_configured": "Kamin Abbrand ist bereits eingerichtet.",
+      "reauth_successful": "Das Token ist erneuert."
+    }
   }
 }

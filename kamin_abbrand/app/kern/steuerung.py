@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from kern import klappe, phasen, regler, schwingung
+from kern import klappe, phasen, regler, schwingung, zugabe
 from kern.phasen import Lauf, Regel
 from kern.signale import frist_seit, nachlauf_aktiv, signal_bewerten, sp_phase, t_gueltig, werte_ermitteln
 from kern.typen import (ABBRAND, AKTION_BRENNSTOFF_HOLZ, ANHEIZEN, ANHEIZFEHLER, AUSBRAND, BRIKETTS, HOLZ, NEU,
@@ -33,7 +33,21 @@ def brikett_parameter(p: Parameter) -> Parameter:
                    glut_max_dauer=p.glut_max_dauer_brikett, abkuehlen_max_dauer=p.abkuehlen_max_dauer_brikett)
 
 
-def brikett_nachfuehren(e: Eingaben, z: Zustand, p: Parameter) -> tuple[list[str], list[Meldung]]:
+def uhr_ruecksprung(z: Zustand, jetzt: float) -> None:
+    """Sprang die Uhr zurück, lägen Merkzeiten in der Zukunft: Fristen stünden oder liefen falsch."""
+    for name in ("phase_seit", "letzte_tuer", "abbrand_seit", "nachgelegt_seit", "glut_seit", "zugabe_zu"):
+        wert = getattr(z, name)
+        if wert is not None and wert > jetzt:
+            setattr(z, name, float(int(jetzt)))
+    if z.zugabe_scharf_bis is not None:
+        z.zugabe_scharf_bis = min(z.zugabe_scharf_bis, jetzt + zugabe.SCHARF_S)
+    s = z.zugabe_tuer
+    if s is not None and s.zu is not None and s.zu > jetzt:
+        z.zugabe_tuer = replace(s, zu=float(int(jetzt)))
+
+
+def brikett_nachfuehren(e: Eingaben, z: Zustand, p: Parameter,
+                        eingelegt: bool = False) -> tuple[list[str], list[Meldung]]:
     """Nach den Regeln: Nachlauf verlängern, beim Zurückstellen auf Holz halten, am Ende freigeben.
 
     Der Zeitstempel wird nie verkürzt. Nur Regelstand neu.
@@ -48,7 +62,11 @@ def brikett_nachfuehren(e: Eingaben, z: Zustand, p: Parameter) -> tuple[list[str
     def verlaengern() -> None:
         z.brikett_nachlauf_bis = bis if z.brikett_nachlauf_bis is None else max(z.brikett_nachlauf_bis, bis)
 
-    if e.brennstoff == BRIKETTS and (z.phase in (ABBRAND, AUSBRAND) or (z.phase in BRIKETT_FEUER and warm)):
+    dazu = z.zugabe_aktiv and (z.zugabe_drin or z.zugabe_vorher)    # Briketts zur Glut dazugelegt
+    if ((e.brennstoff == BRIKETTS or dazu)
+            and (z.phase in (ABBRAND, AUSBRAND) or (z.phase in BRIKETT_FEUER and warm))):
+        verlaengern()
+    elif eingelegt:
         verlaengern()
     elif vorher == BRIKETTS and e.brennstoff == HOLZ and not (z.phase == STANDBY and kalt):
         # Holz auf die Restglut: Die Kohle darunter glüht weiter.
@@ -85,6 +103,7 @@ class Steuerung:
     def _vorbereiten(self, e: Eingaben) -> tuple[float, str]:
         """Nur Regelstand neu: vergangene Zeit, Gedächtnis und Signalzustand."""
         z = self.zustand
+        uhr_ruecksprung(z, e.jetzt)
         dt = self.takt_s if z.letzter_lauf is None else min(max(e.jetzt - z.letzter_lauf, 0), MAX_DT_S)
         z.letzter_lauf = e.jetzt
         if e.tuer_offen:
@@ -109,9 +128,14 @@ class Steuerung:
         dt, signal = self._vorbereiten(e) if profil.neu else (profil.i_takt_s, SIGNAL_FRISCH)
         brikett = profil.neu and e.brennstoff == BRIKETTS
         p = brikett_parameter(self.parameter) if brikett else self.parameter
-        nachlauf = profil.neu and nachlauf_aktiv(e, z, self.parameter, brikett)
-        w = werte_ermitteln(e, p, z, brikett=brikett, nachlauf=nachlauf, neu=profil.neu)
-        lauf = Lauf(e=e, p=p, z=z, w=w, neu=profil.neu, signal=signal)
+        art = zugabe.vor_den_regeln(e, z) if profil.neu else None
+        dabei = profil.neu and z.zugabe_aktiv
+        if dabei:
+            p = zugabe.parameter(p)
+        nachlauf = profil.neu and nachlauf_aktiv(e, z, self.parameter, brikett or dabei)
+        w = werte_ermitteln(e, p, z, brikett=brikett, nachlauf=nachlauf, neu=profil.neu, zugabe=dabei)
+        lauf = Lauf(e=e, p=p, z=z, w=w, neu=profil.neu, signal=signal, zugabe=art)
+        alt, auf = z.phase, z.phase_seit
 
         phasen.regeln_anwenden(profil.regeln, lauf)
         if not lauf.gestoppt:
@@ -126,10 +150,21 @@ class Steuerung:
                     else klappe.soll_berechnen(e, z, w))
             klappe.soll_schreiben(z, soll)
         if profil.neu:
-            aktionen, meldungen = brikett_nachfuehren(e, z, self.parameter)
+            lauf.zugabe = zugabe.nach_den_regeln(e, z, self.parameter, alt, auf, lauf.uebergang, lauf.zugabe)
+            aktionen, meldungen = brikett_nachfuehren(e, z, self.parameter, lauf.zugabe == zugabe.NEU_EINGELEGT)
             lauf.aktionen.extend(aktionen)
             lauf.meldungen.extend(meldungen)
+            self._zugabe_beenden(e, z, lauf)
 
         return Ergebnis(zustand=replace(z), klappe=int(z.klappe_soll), regel=lauf.regel,
                         uebergang=lauf.uebergang, meldungen=lauf.meldungen,
-                        aktionen=lauf.aktionen, signal=signal, ziel=w.ziel if profil.neu else None)
+                        aktionen=lauf.aktionen, signal=signal, ziel=w.ziel if profil.neu else None,
+                        zugabe=lauf.zugabe)
+
+    def _zugabe_beenden(self, e: Eingaben, z: Zustand, lauf: Lauf) -> None:
+        """Ein neues Feuer oder der kalte Ofen beendet die Zugabe. Der Brikett-Nachlauf bleibt davon unberührt."""
+        neues_feuer = (lauf.uebergang == (ANHEIZEN, ABBRAND) and lauf.zugabe is None
+                       and (z.zugabe_drin or z.zugabe_vorher))
+        kalt = z.phase == STANDBY and t_gueltig(e.t) and e.t < self.parameter.t_kalt
+        if neues_feuer or (kalt and z.zugabe_aktiv):
+            zugabe.zuruecksetzen(z)

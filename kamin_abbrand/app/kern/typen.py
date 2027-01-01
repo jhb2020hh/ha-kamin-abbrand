@@ -168,6 +168,20 @@ class Eingaben:
     spitze_vorbei: bool = False         # Temperaturspitze der laufenden Auflage ist vorbei (kern/lernen.py)
 
 
+@dataclass(frozen=True)
+class TuerStand:
+    """Stand vor dem Öffnen der Tür aus Abbrand oder Ausbrand (kern/zugabe.py)."""
+    phase: str
+    phase_seit: float
+    t_maximum: float
+    t_phasenstart: float
+    i_anteil: float
+    nachgelegt_seit: Optional[float]
+    nachlegen_anzahl: int
+    auf: float
+    zu: Optional[float] = None
+
+
 @dataclass
 class Zustand:
     """Entspricht den Helfern, die die Live-Automation als Gedächtnis nutzt."""
@@ -204,6 +218,13 @@ class Zustand:
     glut_start: Optional[float] = None
     glut_seit: Optional[float] = None
     glut_warm: Optional[bool] = None    # False: unter t_glut_schliessen gefallen, die 20 % gelten nicht mehr
+    # Briketts zur Glut dazulegen (kern/zugabe.py)
+    zugabe_aktiv: bool = False          # Briketts liegen im Feuer oder sind angekündigt
+    zugabe_drin: bool = False           # gilt als eingelegt (gebucht)
+    zugabe_vorher: bool = False         # vor der neuen Ankündigung war schon etwas eingelegt
+    zugabe_scharf_bis: Optional[float] = None   # bis dahin gilt die nächste Türöffnung als Zugabe
+    zugabe_zu: Optional[float] = None   # Schließen der Tür der Zugabe, sonst Zeit des Einlegens
+    zugabe_tuer: Optional[TuerStand] = None
 
 
 NUR_APP_FELDER = frozenset({
@@ -234,3 +255,4 @@ class Ergebnis:
     aktionen: list[str] = field(default_factory=list)
     signal: str = SIGNAL_FRISCH
     ziel: Optional[float] = None        # wirksames Ziel des Laufs (nur Regelstand neu)
+    zugabe: Optional[str] = None        # "neu": jetzt eingelegt, einmal buchen; "still": Tür gehört dazu

@@ -41,6 +41,7 @@ EINSTELLUNGEN: dict[str, tuple[float, float, str]] = {
     "investition": (0.0, 10_000_000.0, "Investition"),
     "laufende_kosten_jahr": (0.0, 1_000_000.0, "Laufende Kosten je Jahr"),
     "brikett_kg_je_auflage": (0.1, 50.0, "Briketts je Auflage"),
+    "brikett_kg_zugabe": (0.1, 50.0, "Briketts je Zugabe zur Glut"),
     "brikett_eur_je_kg": (0.0, 100.0, "Brikettpreis je kg"),
     "jahreswaerme_kwh": (0.0, 1_000_000.0, "Erwartete Kaminwärme je Jahr"),
     "referenz_a": (0.0, 100_000.0, "Referenz a"),
@@ -50,7 +51,8 @@ EINSTELLUNGEN: dict[str, tuple[float, float, str]] = {
     "aufstellraum_anteil": (0.0, 1.0, "Anteil Aufstellraum"),
 }
 VORGABEN = {"raum_wasser_verhaeltnis": wirtschaft.VORGABE_RAUM_WASSER, "aufstellraum_anteil": wirtschaft.VORGABE_AUFSTELLRAUM,
-            "brikett_kg_je_auflage": wirtschaft.BRIKETT_KG_JE_AUFLAGE}
+            "brikett_kg_je_auflage": wirtschaft.BRIKETT_KG_JE_AUFLAGE,
+            "brikett_kg_zugabe": wirtschaft.BRIKETT_KG_ZUGABE}
 SALDO: dict[str, tuple[float, float, str]] = {
     "kaminwaerme_kwh": (0.0, 10_000_000.0, "Kaminwärme"),
     "holz_kg": (0.0, 10_000_000.0, "Holz"),
@@ -397,9 +399,29 @@ class Buchfuehrung:
         self._vorlaeufig(tag, k)
         self.sichern(True)
 
+    def zugabe(self, jetzt: float, profil: Anlagenprofil, holz_um: Optional[float] = None) -> None:
+        """Briketts zur Glut dazugelegt: eine Auflage mit der kleinen Brikett-Menge.
+
+        holz_um: Dieselbe Türöffnung ist schon als Holz gebucht, zu dieser Zeit. Dann wird umgebucht."""
+        k = self.konfiguration(profil)
+        k = replace(k, brikett_kg_je_auflage=k.brikett_kg_zugabe)
+        if holz_um is not None and self._umbuchen(holz_um, BRIKETTS, k):
+            return
+        tag = _tag(jetzt)
+        zeile = self._zeile(tag, k)
+        self._buchen_auflage(zeile, k, BRIKETTS)
+        if self.holz["wiegung"] is not None:
+            self.holz["wiegung"]["auflagen"] += 1
+            self._wiegung_ungueltig("Während der Wiegung wurden Briketts aufgelegt.")
+        self._vorlaeufig(tag, k)
+        self.sichern(True)
+
     def umbuchen(self, jetzt: float, nach: str, profil: Anlagenprofil) -> bool:
         """Die letzte Auflage von heute bekommt einen anderen Brennstoff (umgestellt im laufenden Abbrand)."""
-        k = self.konfiguration(profil)
+        return self._umbuchen(jetzt, nach, self.konfiguration(profil))
+
+    def _umbuchen(self, jetzt: float, nach: str, k: wirtschaft.Konfiguration) -> bool:
+        """Eine Auflage des Tages von `jetzt` wechselt den Brennstoff. Bei Briketts gilt deren Menge aus `k`."""
         tag = _tag(jetzt)
         zeile = self.tage.get(tag)
         if zeile is None or zeile.get("auflagen", 0) < 1:
@@ -414,6 +436,8 @@ class Buchfuehrung:
         self._buchen_auflage(zeile, k, nach)
         if nach == BRIKETTS:
             self._wiegung_ungueltig("Während der Wiegung wurde eine Auflage auf Briketts umgebucht.")
+        if zeile.get("final"):      # Kurz nach Mitternacht: Der Tag ist schon abgeschlossen, sein Ergebnis nicht mehr richtig
+            zeile |= wirtschaft.tag_auswerten(zeile, k, True)
         self._vorlaeufig(tag, k)
         self.sichern(True)
         return True

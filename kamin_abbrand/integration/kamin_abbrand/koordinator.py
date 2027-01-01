@@ -39,7 +39,7 @@ async def zustand_holen(hass: HomeAssistant, host: str, port: int, token: str) -
             if antwort.status >= 300:
                 raise AppFehler(f"HTTP {antwort.status}")
             return await antwort.json()
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as fehler:
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as fehler:     # ValueError: keine gültige Antwort
         raise AppFehler(str(fehler)) from fehler
 
 
@@ -65,9 +65,12 @@ class Koordinator(DataUpdateCoordinator[dict[str, Any]]):
                 json={"name": name, "wert": wert},
                 headers={"Authorization": f"Bearer {self.token}"}, timeout=_ZEITLIMIT,
             ) as antwort:
-                daten = await antwort.json(content_type=None)
+                try:
+                    daten = await antwort.json(content_type=None)
+                except ValueError:      # Fehlerseite statt JSON
+                    daten = None
                 if antwort.status >= 300:
-                    raise HomeAssistantError((daten or {}).get("fehler") or f"HTTP {antwort.status}")
+                    raise HomeAssistantError((daten if isinstance(daten, dict) else {}).get("fehler") or f"HTTP {antwort.status}")
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as fehler:
             raise HomeAssistantError(f"App nicht erreichbar: {fehler}") from fehler
         await self.async_request_refresh()

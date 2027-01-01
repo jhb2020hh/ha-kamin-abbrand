@@ -48,7 +48,7 @@ MAX_STUNDEN = 720.0             # 30 Tage, länger wird nicht aufbewahrt
 MIN_STUNDEN = 0.25
 LANG_AB_STUNDEN = 12.0          # Darüber nacheinander lesen, sonst bremsen mehrere offene Seiten den Regler
 MAX_KWH = 1_000_000.0
-VERSION = "0.10.0"     # Wie version in config.yaml, ein Test prüft das.
+VERSION = "0.11.0"     # Wie version in config.yaml, ein Test prüft das.
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -91,6 +91,7 @@ class Webserver:
         r.add_post("/api/brennstoff", self._brennstoff)
         r.add_post("/api/hand", self._hand)
         r.add_post("/api/restholz", self._restholz)
+        r.add_post("/api/briketts_dazu", self._briketts_dazu)
         r.add_post("/api/quittieren", self._quittieren)
         r.add_post("/api/autotune/verlauf", self._autotune_verlauf)
         r.add_post("/api/autotune/uebernehmen", self._autotune_uebernehmen)
@@ -211,7 +212,7 @@ class Webserver:
             delta = inhalt.get("delta")
             if delta not in (1, -1) or isinstance(delta, bool):
                 raise EinstellungsFehler("Eine Auflage lässt sich nur um 1 erhöhen oder verringern.")
-            buch.auflage(jetzt, delta, profil)
+            buch.auflage(jetzt, delta, profil, self.app.brennstoff)
             self.app.verlauf.aenderung(jetzt, "auflage", None, delta)
         elif aktion == "referenz_uebernehmen":
             alt = dict(buch.einstellungen)
@@ -357,7 +358,12 @@ class Webserver:
         domains = tuple(d for d in anfrage.query.get("domains", "").split(",") if d)
         suche = anfrage.query.get("q", "").casefold()
         treffer = []
-        for zustand in await self._zustaende():
+        try:
+            zustaende = await self._zustaende()
+        except (VerbindungWeg, asyncio.TimeoutError):
+            text = "Keine Verbindung zu Home Assistant. Bitte gleich noch einmal versuchen."
+            return web.json_response({"fehler": text}, status=503)
+        for zustand in zustaende:
             eid = zustand["entity_id"]
             if domains and eid.split(".", 1)[0] not in domains:
                 continue
@@ -461,12 +467,29 @@ class Webserver:
     async def _restholz(self, anfrage: web.Request) -> web.Response:
         """Knopf „Holz liegt noch drin“: {an}. Einschalten nur im Betrieb, Ausschalten geht immer."""
         inhalt = await anfrage.json()
-        if not isinstance(inhalt, dict) or not isinstance(inhalt.get("an"), bool):
+        return self._restholz_schalten(inhalt.get("an") if isinstance(inhalt, dict) else None)
+
+    def _restholz_schalten(self, an: Any) -> web.Response:
+        if not isinstance(an, bool):
             raise ValueError
-        if inhalt["an"] and not self.app.im_betrieb:
+        if an and not self.app.im_betrieb:
             return web.json_response({"fehler": RESTHOLZ_AUS_TEXT}, status=409)
-        self.app.restholz_setzen(inhalt["an"])
+        self.app.restholz_setzen(an)
         return web.json_response({"ok": True, "restholz": self.app.restholz})
+
+    async def _briketts_dazu(self, anfrage: web.Request) -> web.Response:
+        """Knopf „Briketts zur Glut dazulegen“: {an}. 409 mit Grund, wenn es jetzt nicht geht."""
+        inhalt = await anfrage.json()
+        return self._briketts_schalten(inhalt.get("an") if isinstance(inhalt, dict) else None)
+
+    def _briketts_schalten(self, an: Any) -> web.Response:
+        if not isinstance(an, bool):
+            raise ValueError
+        try:
+            self.app.briketts_dazu(an)
+        except EinstellungsFehler as fehler:
+            return web.json_response({"fehler": str(fehler)}, status=409)
+        return web.json_response({"ok": True, "zugabe": ansicht.zugabe_zeigen(self.app, time.time())})
 
     async def _quittieren(self, _: web.Request) -> web.Response:
         if not self.app.im_betrieb:
@@ -721,6 +744,10 @@ class Webserver:
             return web.json_response({"ok": True, "ziel": self._leistung_setzen(wert)})
         if name == "brennstoff":
             return web.json_response({"ok": True, "brennstoff": self.app.brennstoff_setzen(wert)})
+        if name == "briketts_dazu":
+            return self._briketts_schalten(True)
+        if name == "restholz":
+            return self._restholz_schalten(wert)
         if name in _BEOBACHTUNG_GESPERRT:
             return await self._befehl_im_modus(name, wert)
         return web.json_response({"fehler": "Unbekannter Befehl."}, status=400)

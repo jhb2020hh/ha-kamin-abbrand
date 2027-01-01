@@ -66,7 +66,7 @@ async def test_alle_entitaeten_erscheinen(hass, aioclient_mock):
     for e in entitaeten:
         nach_art.setdefault(e.domain, []).append(e)
     assert {k: len(v) for k, v in nach_art.items()} == {
-        "sensor": 16, "binary_sensor": 7, "switch": 3, "select": 2, "number": 5, "button": 4}
+        "sensor": 16, "binary_sensor": 8, "switch": 4, "select": 2, "number": 5, "button": 5}
     assert hass.states.get("sensor.kamin_abbrand_abgastemperatur").state == "221.0"
     assert hass.states.get("sensor.kamin_abbrand_phase").state == "Abbrand"
     assert hass.states.get("select.kamin_abbrand_leistung").state == "Normal"
@@ -98,3 +98,33 @@ async def test_kp_geht_an_die_app(hass, aioclient_mock):
     await hass.services.async_call("number", "set_value", {"entity_id": "number.kamin_abbrand_kp", "value": 0.8}, blocking=True)
     aufruf = [c for c in aioclient_mock.mock_calls if c[0] == "POST"][-1]
     assert aufruf[2] == {"name": "kp", "wert": 0.8}
+
+
+async def test_briketts_und_restholz(hass, aioclient_mock):
+    aioclient_mock.get(f"{URL}/zustand", json=ZUSTAND | {"restholz": True, "zugabe": {"aktiv": True, "drin": True}})
+    eintrag = MockConfigEntry(domain=DOMAIN, data=DATEN, unique_id=DOMAIN)
+    eintrag.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(eintrag.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.kamin_abbrand_holz_liegt_noch_drin").state == "on"
+    assert hass.states.get("binary_sensor.kamin_abbrand_briketts_im_feuer").state == "on"
+    aioclient_mock.post(f"{URL}/befehl", json={"ok": True})
+    await hass.services.async_call("button", "press", {"entity_id": "button.kamin_abbrand_briketts_zur_glut_dazulegen"}, blocking=True)
+    aufruf = [c for c in aioclient_mock.mock_calls if c[0] == "POST"][-1]
+    assert aufruf[2] == {"name": "briketts_dazu", "wert": None}
+
+
+async def test_aeltere_app_ohne_die_neuen_werte(hass, aioclient_mock):
+    await einrichten(hass, aioclient_mock)
+    for ziel in ("switch.kamin_abbrand_holz_liegt_noch_drin", "binary_sensor.kamin_abbrand_briketts_im_feuer",
+                 "button.kamin_abbrand_briketts_zur_glut_dazulegen"):
+        assert hass.states.get(ziel).state == "unavailable"
+
+
+async def test_token_erneuern(hass, aioclient_mock):
+    eintrag = await einrichten(hass, aioclient_mock)
+    ergebnis = await eintrag.start_reauth_flow(hass)
+    assert ergebnis["step_id"] == "reauth_confirm"
+    ergebnis = await hass.config_entries.flow.async_configure(ergebnis["flow_id"], {CONF_TOKEN: "neu"})
+    await hass.async_block_till_done()
+    assert ergebnis["reason"] == "reauth_successful" and eintrag.data[CONF_TOKEN] == "neu"

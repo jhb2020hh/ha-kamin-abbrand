@@ -58,3 +58,18 @@ class KaminConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(title="Kamin Abbrand", data=self._angebot)
             fehler["base"] = grund
         return self.async_show_form(step_id="hassio_confirm", errors=fehler)
+
+    async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
+        """Die App lehnt das Token ab, zum Beispiel nach einer Neuinstallation."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        eintrag = self._get_reauth_entry()
+        fehler: dict[str, str] = {}
+        if user_input is not None:
+            grund = await self._pruefen({**eintrag.data, **user_input})
+            if grund is None:
+                return self.async_update_reload_and_abort(eintrag, data_updates=user_input)
+            fehler["base"] = grund
+        schema = vol.Schema({vol.Required(CONF_TOKEN): str})
+        return self.async_show_form(step_id="reauth_confirm", data_schema=schema, errors=fehler)

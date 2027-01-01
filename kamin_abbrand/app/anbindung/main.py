@@ -23,7 +23,8 @@ from typing import Any, Callable, Optional
 
 from anbindung.anlagenprofil import PUMPE_ROLLEN, pumpe_laeuft, rolle_passt, zaehler_entitaeten, zaehler_nach_kwh
 from anbindung.ansicht import (HAND_AUS_TEXT, NACHLEGEN_TEXT, NACHLEGEN_TEXT_BRIKETTS, QUITTIEREN_AUS_TEXT,
-                               QUITTIEREN_STOERUNG_TEXT, RESTHOLZ_AUS_TEXT, nachlegen_moeglich)
+                               QUITTIEREN_STOERUNG_TEXT, RESTHOLZ_AUS_TEXT, ZUGABE_DRIN_TEXT, ZUGABE_GLUT_TEXT,
+                               nachlegen_moeglich, zugabe_hindernis)
 from anbindung.ansicht import amortisation_zeigen as ansicht_amortisation
 from anbindung.ausgaenge import Ausgaenge, NEUSTART, zugewiesene_ausgaenge
 from anbindung.benachrichtigung import Benachrichtiger
@@ -49,13 +50,13 @@ from anbindung.verlauf import LIVE_FELDER
 from anbindung.web import Webserver
 from kern import wartung
 from kern import wasser as kern_wasser
-from kern import abbrand_dauer, auflage, lernen
+from kern import abbrand_dauer, auflage, lernen, zugabe
 from kern.wirtschaft import energie_nach_kwh, leistung_nach_kw
 from kern.einmessen import FERTIG, FEUER, KALT, KEIN_FEUER, NACHLEGEN, Ereignis
 from kern.phasen import TITEL_ANHEIZFEHLER, TITEL_STOERUNG, ZURUECK_IN_ABBRAND, nachlegen_im_abbrand
 from kern.signale import FUEHLER_EIGEN, t_gueltig
-from kern.typen import (ABBRAND, ABKUEHLEN, AKTION_BRENNSTOFF_HOLZ, ANHEIZEN, ANHEIZFEHLER, AUSBRAND, BRIKETTS, GLUT, HOLZ,
-                        NEU, PARITAET, QUITTIEREN, SENSOR_WEG, STANDBY, STOERUNG, TICK, WARTUNG, Parameter, Zustand)
+from kern.typen import (ABBRAND, ABKUEHLEN, AKTION_BRENNSTOFF_HOLZ, ANHEIZEN, ANHEIZFEHLER, AUSBRAND, BEDIENUNG,
+                        BRIKETTS, GLUT, HOLZ, NEU, PARITAET, QUITTIEREN, SENSOR_WEG, STANDBY, STOERUNG, TICK, WARTUNG, Parameter, Zustand)
 
 log = logging.getLogger("kamin_abbrand")
 
@@ -98,6 +99,7 @@ ZUSTAND_SICHERN_S = 30.0
 _BETRIEB_PHASEN = (ANHEIZEN, ABBRAND, AUSBRAND)
 _BETRIEB_SPEICHERN_S = 300.0
 AUFLAGE_MERKEN_S = 7200.0       # So lange gilt nach einem Neustart eine beim Anheizen gebuchte Auflage als erledigt
+UMBUCHEN_MAX_S = 600.0          # Brennstoff umgestellt: Nur so junge Auflagen zählen für den neuen
 AUTOMATION_WARTEN_S = 10.0      # So lange wartet der Wechsel auf Betrieb, bis die Automation „off“ meldet
 FREMD_FENSTER_S = 600.0         # Fremdes Schreiben auf Klappe Soll: mehr als FREMD_VIELE in diesem Fenster
 FREMD_VIELE = 20
@@ -157,6 +159,8 @@ class App:
         self.letzte: dict[str, tuple[Any, float]] = {}
         self.letzte_eingaben: Any = None
         self.meldungen: deque[dict] = deque(maxlen=40)
+        if speicher is not None and speicher.defekt_meldung:
+            self.meldungen.appendleft({"zeit": uhr(), "text": speicher.defekt_meldung})
         self.autotune_vorschlag: Any = None
         self._start_ohne_helfer_nach_s = start_ohne_helfer_nach_s
         self._erster_kontakt: Optional[float] = None
@@ -184,6 +188,8 @@ class App:
             Buchfuehrung(speicher.pfad.parent / "wirtschaft.json", uhr) if speicher is not None else None)
         self.auflage = self._auflage_laden(uhr())
         self._auflage_beleg: Optional[str] = None
+        self._zugabe_tuer: Any = None                   # Stand vor dem Lauf, zum Umbuchen einer Zugabe
+        self._zugabe_umgebucht: Optional[float] = None  # diese Holz-Auflage ist schon auf Briketts umgebucht
         self.steuerungen: dict[str, Any] = {}
         self._fehler: dict[str, str] = {}
         self._uebernommen = False
@@ -510,6 +516,8 @@ class App:
                     spitze_vorbei=self.lernstand.spitze_vorbei,
                 )
                 self._nachlauf_einspielen(steuerung.zustand)
+                self._zugabe_einspielen(steuerung.zustand)
+                self._zugabe_tuer = steuerung.zustand.zugabe_tuer
                 eingaben = self._fuehler_pruefen(eingaben, steuerung.zustand.phase)
                 if self._betrieb and self._pausieren(eingaben, steuerung.zustand.phase, jetzt):
                     await self._halten(jetzt, ausloeser)
@@ -534,6 +542,7 @@ class App:
             self._fehler.pop(regelstand, None)
             if regelstand == NEU:
                 await self._neben("Nachlauf", self._nachlauf_merken, steuerung.zustand)
+                await self._neben("Zugabe", self._zugabe_merken, steuerung.zustand)
                 await self._neben("Dämpfung", self._daempfung_merken, steuerung.zustand, jetzt)
             if regelstand == NEU and self._betrieb and self.einmessen_handregelung:
                 ergebnis = self._einmessen_ergebnis(steuerung, ergebnis)
@@ -545,8 +554,9 @@ class App:
             if regelstand == self.fuehrender_regelstand:
                 self._auflage_beleg = None
                 await self._neben("Auflagenzählung", self._auflage_pruefen, eingaben, ergebnis, nachgelegt, jetzt)
+                still = zugabe.STILL if ergebnis.zugabe == zugabe.STILL else None
                 await self._neben("Abbranddauer", self._dauer_verfolgen, live or ergebnis.zustand, jetzt,
-                                  self._auflage_beleg)
+                                  self._auflage_beleg or still)
             await self._neben("Restholz", self._restholz_pruefen, regelstand, eingaben, ergebnis, jetzt)
             marke = ((self.auflage.holz_um, self._auflage_beleg)
                      if regelstand == self.fuehrender_regelstand and self._auflage_beleg is not None else None)
@@ -585,8 +595,10 @@ class App:
                     self.meldungen.appendleft({"zeit": jetzt, "text": "{} → {}".format(*ergebnis.uebergang)})
                 if (regelstand == self.fuehrender_regelstand and ergebnis.uebergang[1] == GLUT
                         and self.speicher is not None and nachlegen_moeglich(self)):
-                    self.benachrichtiger.melden(
-                        "nachlegen", NACHLEGEN_TEXT_BRIKETTS if self.brennstoff == BRIKETTS else NACHLEGEN_TEXT)
+                    text = NACHLEGEN_TEXT_BRIKETTS if self.brennstoff == BRIKETTS else NACHLEGEN_TEXT
+                    if regelstand == NEU and ergebnis.zustand.zugabe_aktiv:
+                        text = ZUGABE_GLUT_TEXT
+                    self.benachrichtiger.melden("nachlegen", text)
                 if regelstand == NEU and ergebnis.uebergang[1] == ABKUEHLEN:
                     self._nachlauf_melden(ergebnis.zustand)
             if regelstand == self.fuehrender_regelstand and self._auflage_beleg is not None:
@@ -654,7 +666,8 @@ class App:
     def _lernen(self, eingaben: Any, ergebnis: Any) -> None:
         """Lernen aus dem Maximum der Auflage (kern/lernen.py). Nur das Ziel erreicht im nächsten Lauf den Kern."""
         lernen.beobachten(self.lernstand, eingaben, self.parameter_neu, ergebnis.zustand.phase, ergebnis.klappe,
-                          gestellt=self._betrieb)
+                          gestellt=self._betrieb,
+                          zugabe=ergebnis.zugabe is not None and ergebnis.zustand.phase in (ABBRAND, AUSBRAND))
 
     async def _neben(self, name: str, aufgabe: Callable[..., Any], *args: Any) -> None:
         """Anzeige, Statistik und Protokoll. Ein Fehler darin darf nie das Feuer kosten: eine volle Platte
@@ -1067,8 +1080,8 @@ class App:
     def _restholz_pruefen(self, regelstand: str, eingaben: Any, ergebnis: Any, jetzt: float) -> None:
         """Von selbst endet der Knopf mit der nächsten Auflage, mit dem Übergang vom Anheizen in den Abbrand oder
         wenn der Ofen im Standby kalt ist. Eine geöffnete Tür allein beendet ihn nicht."""
-        if not self.restholz:
-            return
+        if not self.restholz or ergebnis.zugabe is not None:
+            return      # Briketts zur Glut dazulegen beendet den Knopf nicht
         grund = None
         if regelstand == self.fuehrender_regelstand and self._auflage_beleg is not None:
             grund = "es wurde nachgelegt"
@@ -1108,6 +1121,8 @@ class App:
         """Umgestellt, während die gebuchte Auflage noch im Abbrand ist: Sie zählt für den neuen Brennstoff."""
         stand = self.letzte.get(self.fuehrender_regelstand)
         if (self.buchfuehrung is None or self.auflage.letzte is None or stand is None
+                # Eine ältere Auflage bleibt, was sie war, ebenso eine schon auf die Zugabe umgebuchte.
+                or jetzt - self.auflage.letzte > UMBUCHEN_MAX_S or self.auflage.letzte == self._zugabe_umgebucht
                 # Die neue Auflage ist noch nicht gebucht, die letzte gebuchte gehört zum alten Brennstoff.
                 or auflage.steht_aus(self.auflage)
                 # Über die Temperatur gebucht: Die Auflage heizt noch an.
@@ -1146,6 +1161,49 @@ class App:
             self.speicher.brikett_nachlauf_setzen(zustand.brikett_nachlauf_bis)
         except Exception:
             log.exception("Brikett-Nachlauf nicht gespeichert")
+
+    # ---- Briketts zur Glut dazulegen (nur Regelstand neu) --------------
+
+    def _zugabe_einspielen(self, zustand: Zustand) -> None:
+        """Wie beim Nachlauf: Die Einstellungen kennen den Stand auch nach einem Neustart."""
+        if self.speicher is None:
+            return
+        s = self.speicher.zugabe
+        zustand.zugabe_aktiv, zustand.zugabe_drin, zustand.zugabe_vorher = s["aktiv"], s["drin"], s["vorher"]
+        zustand.zugabe_scharf_bis, zustand.zugabe_zu = s["scharf_bis"], s["zu"]
+
+    def _zugabe_merken(self, zustand: Zustand) -> None:
+        if self.speicher is None:
+            return
+        try:
+            self.speicher.zugabe_setzen({"aktiv": zustand.zugabe_aktiv, "drin": zustand.zugabe_drin,
+                                         "vorher": zustand.zugabe_vorher, "scharf_bis": zustand.zugabe_scharf_bis,
+                                         "zu": zustand.zugabe_zu})
+        except Exception:
+            log.exception("Brikett-Zugabe nicht gespeichert")
+
+    def briketts_dazu(self, an: bool) -> None:
+        """Knopf „Briketts zur Glut dazulegen“ (an) und „Abbrechen“. EinstellungsFehler mit Grund, wenn nicht."""
+        jetzt = self._uhr()
+        neu = self.steuerungen.get(NEU)
+        if an:
+            grund = zugabe_hindernis(self, jetzt)
+            if grund:
+                raise EinstellungsFehler(grund)
+        elif neu is None or not self.speicher.zugabe["aktiv"]:
+            return
+        self._zugabe_einspielen(neu.zustand)
+        if an:
+            zugabe.druecken(neu.zustand, jetzt)
+            text = "Briketts zur Glut dazulegen: Jetzt einlegen, der Abbrand läuft weiter."
+        elif zugabe.loesen(neu.zustand):
+            text = "Brikett-Zugabe abgebrochen."
+        else:
+            raise EinstellungsFehler(ZUGABE_DRIN_TEXT)
+        self._zugabe_merken(neu.zustand)
+        self.verlauf.aenderung(jetzt, "briketts_dazu", not an, an)
+        self.meldungen.appendleft({"zeit": jetzt, "text": text})
+        self._warteschlange.put_nowait((BEDIENUNG, (NEU,)))      # gleich rechnen, nicht erst beim nächsten Takt
 
     def _nachlauf_melden(self, zustand: Zustand) -> None:
         bis = zustand.brikett_nachlauf_bis
@@ -1636,7 +1694,7 @@ class App:
         brennstoff = eingaben.brennstoff if self.fuehrender_regelstand == NEU else self.brennstoff
         self._auflage_beleg = auflage.schritt(
             self.auflage, parameter, jetzt, eingaben.t, eingaben.tuer_offen, ergebnis.zustand.phase,
-            ergebnis.uebergang, nachgelegt, mit_kontakt, brennstoff)
+            ergebnis.uebergang, nachgelegt, mit_kontakt, brennstoff, ergebnis.zugabe, ergebnis.zustand.zugabe_zu)
         if self.speicher is not None and self.auflage.anheiz_um != vorher:
             um = self.auflage.anheiz_um
             self.speicher.daten["auflage_anheiz_um"] = None if um is None else [um, self.auflage.anheiz_zu]
@@ -1648,9 +1706,27 @@ class App:
     def _auflage_buchen(self, jetzt: float) -> None:
         """Wann eine Auflage zählt, entscheidet kern/auflage.py am führenden Regelstand."""
         try:
+            if self._auflage_beleg == auflage.ZUGABE:
+                self._zugabe_buchen(jetzt)
+                return
             self.buchfuehrung.auflage(jetzt, 1, self.speicher.anlagenprofil, self.brennstoff)
         except Exception:
             log.exception("Auflage nicht gebucht")
+
+    def _zugabe_buchen(self, jetzt: float) -> None:
+        """Wurde dieselbe Türöffnung schon als Holz gebucht, wird umgebucht statt zusätzlich gebucht."""
+        tuer, letzte = self._zugabe_tuer, self.auflage.letzte
+        holz_um = (letzte if tuer is not None and letzte is not None and letzte >= tuer.auf
+                   and letzte != self._zugabe_umgebucht else None)
+        self.buchfuehrung.zugabe(jetzt, self.speicher.anlagenprofil, holz_um)
+        if holz_um is None:
+            return
+        self._zugabe_umgebucht = holz_um
+        # Nachträglich gemeldet: Es war kein Nachlegen.
+        if self.auflage.letzter_beleg == auflage.NACHLEGEN and self.dauer is not None and self.dauer.nachlegen > 0:
+            self.dauer.nachlegen -= 1
+            self.speicher.daten["abbrand_dauer"] = self.dauer.als_dict()
+            self.speicher.speichern()
 
     def _messung(self) -> Messung:
         """Zählerstände in kWh. Was nicht lesbar ist oder eine unbekannte Einheit hat, bleibt None."""
@@ -1819,6 +1895,8 @@ class App:
             # Vom letzten Ziel aus rechnen: Wacht sleep minimal zu früh auf,
             # gäbe es sonst denselben Rasterpunkt zweimal.
             jetzt = self._uhr()
+            if ziel - jetzt > takt_s:
+                ziel = jetzt        # Die Uhr sprang zurück: Sonst stünde der Takt so lange wie der Sprung.
             ziel = naechstes_raster(max(jetzt, ziel), takt_s)
             await asyncio.sleep(ziel - jetzt)
             self._warteschlange.put_nowait((TICK, (regelstand,)))

@@ -336,6 +336,7 @@ class Speicher:
 
     def __init__(self, pfad: Path, optionen: Optional[dict] = None) -> None:
         self.pfad = Path(pfad)
+        self.defekt_meldung: Optional[str] = None   # Beim Laden unlesbar: für die Meldungsliste der App
         self.daten = self._laden(optionen or {})
 
     def _laden(self, optionen: dict) -> dict:
@@ -353,7 +354,16 @@ class Speicher:
             return daten
         except (OSError, ValueError) as fehler:
             # Kaputte Datei nicht überschreiben, sie enthält vielleicht noch Brauchbares.
+            sicherung = self.pfad.with_suffix(".defekt")
             log.error("%s nicht lesbar (%r), die App startet ohne Zuweisungen", self.pfad, fehler)
+            try:
+                sicherung.write_bytes(self.pfad.read_bytes())    # Kopie, das Original bleibt bis zum Speichern
+                folge = f"Sie ist als {sicherung.name} gesichert."
+            except OSError as zweiter:
+                log.error("%s nicht gesichert: %r", self.pfad, zweiter)
+                folge = "Sie ließ sich nicht sichern."
+            self.defekt_meldung = (f"Die Einstellungen ({self.pfad.name}) waren nicht lesbar, die App startet ohne "
+                                   f"Zuweisungen. {folge} Bitte Zuweisungen und Werte prüfen.")
             daten = {}
         return self._ergaenzt(daten)
 
@@ -373,6 +383,9 @@ class Speicher:
             daten["wasser_grenzen"] = {}
         if not isinstance(daten.get("leistung"), dict):
             daten["leistung"] = {}
+        zugabe = daten.get("zugabe") if isinstance(daten.get("zugabe"), dict) else {}
+        daten["zugabe"] = {n: zugabe.get(n) is True for n in ("aktiv", "drin", "vorher")} | {
+            n: als_zahl(zugabe.get(n)) for n in ("scharf_bis", "zu")}
         brennstoff = daten.get("brennstoff") if isinstance(daten.get("brennstoff"), dict) else {}
         daten["brennstoff"] = {
             "wahl": brennstoff.get("wahl") if brennstoff.get("wahl") in BRENNSTOFFE else HOLZ,
@@ -532,6 +545,16 @@ class Speicher:
     def brikett_nachlauf_setzen(self, bis: Optional[float]) -> None:
         if bis != self.daten["brennstoff"]["nachlauf_bis"]:
             self.daten["brennstoff"]["nachlauf_bis"] = bis
+            self.speichern()
+
+    @property
+    def zugabe(self) -> dict:
+        """Briketts zur Glut dazulegen: {aktiv, drin, vorher, scharf_bis, zu}, gilt über Neustarts."""
+        return self.daten["zugabe"]
+
+    def zugabe_setzen(self, stand: dict) -> None:
+        if stand != self.daten["zugabe"]:
+            self.daten["zugabe"] = dict(stand)
             self.speichern()
 
     def _leistung_nachfuehren(self, name: str) -> None:

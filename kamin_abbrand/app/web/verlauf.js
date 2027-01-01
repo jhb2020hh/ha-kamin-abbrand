@@ -101,7 +101,7 @@ function schriftAuf(hex) {
   return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) >= 4.5 ? "#fff" : "#000";
 }
 // ---- Ereignisse: Türöffnungen [von, bis] und Auflagen {zeit, art} ----
-const auflageName = (a) => a.art === "nachlegen" ? "Nachgelegt" : "Auflage";
+const auflageName = (a) => a.art === "nachlegen" ? "Nachgelegt" : a.art === "briketts" ? "Briketts" : "Auflage";
 const tuerText = ([von, bis]) => { const s = Math.max(1, Math.round(bis - von)); return `Tür offen ${s < 90 ? `${s} s` : `${Math.round(s / 60)} min`}`; };
 // Was zum Messpunkt i gehört: auch eine Öffnung von wenigen Sekunden zwischen zwei Punkten. toleranz (in Sekunden)
 // ist die Treffbreite auf dem Bildschirm: Mit dem Finger trifft niemand einen einzelnen Punkt.
